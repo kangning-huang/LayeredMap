@@ -53,6 +53,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Tests
         run: cargo test --workspace --locked
+      - name: Snapshot diffs
+        if: failure() && matrix.os == 'macos-latest'
+        uses: actions/upload-artifact@v7
+        with:
+          name: snapshot-diffs-macos
+          path: |
+            crates/lm-ui/tests/snapshots/*.new.png
+            crates/lm-ui/tests/snapshots/*.diff.png
+          if-no-files-found: ignore
       - name: Layering check
         run: cargo xtask layers
       - name: Build release apps
