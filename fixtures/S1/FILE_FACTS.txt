@@ -1,0 +1,24 @@
+NimbleMap bug fixtures from Ken, 1 Dec 2026.
+
+Legend / parcels.gpkg (full file, 51.4 MB, not attached — too large):
+- Layer: parcels, 62,257 MULTIPOLYGON features, EPSG:4326
+- Bounds: -74.35095, 40.42478, -73.57838, 41.00228 (NY/NJ)
+- Fields: fid INTEGER, ID TEXT, Class MEDIUMINT, source TEXT (all 'globe'), target_v3 INTEGER
+- target_v3 unique values: 1 (37,777; 60.68%), 2 (23,989; 38.53%), 5 (491; 0.79%). No 0, no 15, no nulls.
+- Class unique values 0–15 (no 3): 0=37,777; 1=12,461; 2=1,435; 4=39; 5=21; 6=65; 7=366; 8=92; 9=1,321; 10=196; 11=558; 12=6,751; 13=874; 14=186; 15=115.
+
+Ken's screenshot (legend-mismatch-screenshot.png):
+- NimbleMap Pro, Untitled, parcels.gpkg, 62,257 areas
+- Style: Palette Viridis, Groups 5, Equal counts, Labels target_v3, 12.0 pt, Opacity 100%, Outline on
+- Legend shows only three classes: purple 0–0, teal 0–1, yellow 1–15 (overlapping bounds)
+- Map labels are the numbers 1, 2, and 5 on parcels
+
+parcels_sample.gpkg: 66-feature subset with all target_v3 values and Class 0,1,2,4–15. Rtree rebuilt. Use this for tests; do not require the full 62k file.
+
+Three GeoTIFFs Ken cannot open (original filenames unknown; hashes renamed on upload). All open in GDAL/rasterio 1.5.2:
+- Shared grid: 842 x 557, 100 m pixels, 1 band, Deflate, not tiled, 2-row strips, AREA_OR_POINT=Area
+- CRS: ESRI:54009 World_Mollweide (GeoTIFF ModelType=32767 user-defined; ESRI PE String). No EPSG code. No GCPs/RPCs.
+- Extent: -6284000, 4839600, -6199800, 4895300 (same study area as the parcels, in Mollweide)
+- raster_uint32_229kb.tif: uint32, nodata=4294967295, values 0–418252
+- raster_float32_315kb.tif: float32, nodata=-1, values 0–1 (min including nodata is -1)
+- raster_uint32_774kb.tif: uint32, nodata=4294967295, values 0–435268
