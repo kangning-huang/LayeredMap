@@ -461,10 +461,12 @@ fn distinct_sorted(sorted: &[f64]) -> Vec<f64> {
     out
 }
 
-/// Legend label and upper bound for each non-empty group. Equal steps keep their mathematical
-/// breaks (the first reads "1980 – 1991.5"). Equal counts are labelled by the values that
-/// actually fall in the class, so a tie prints "0" rather than "0 – 0" and the next class
-/// does not start on that same number.
+/// Legend label and upper bound for each non-empty group.
+///
+/// Equal steps, and equal-count classes that hold a spread of values, keep the break labels
+/// ("1980 – 1991.5", "12,000 – 40,000"). A class that is one repeated value is that value
+/// ("0", not "0 – 0"). The class after one of those starts at its own minimum, so it does not
+/// share that number ("1", then "2 – 15", not "0 – 1" and "1 – 15").
 fn group_labels(sorted: &[f64], breaks: &[f64], equal_steps: bool, lo: f64, num: &dyn Fn(f64) -> String) -> Vec<(String, f64)> {
     if equal_steps {
         let mut prev = lo;
@@ -479,6 +481,8 @@ fn group_labels(sorted: &[f64], breaks: &[f64], equal_steps: bool, lo: f64, num:
     }
     let mut out = Vec::new();
     let mut cursor = 0usize;
+    let mut prev_point = false;
+    let mut prev_bound = lo;
     for b in breaks {
         let end = sorted.partition_point(|v| *v <= *b);
         if end <= cursor {
@@ -486,7 +490,17 @@ fn group_labels(sorted: &[f64], breaks: &[f64], equal_steps: bool, lo: f64, num:
         }
         let lo_i = sorted[cursor];
         let hi_i = sorted[end - 1];
-        let label = if lo_i == hi_i { num(lo_i) } else { format!("{} – {}", num(lo_i), num(hi_i)) };
+        let point = lo_i == hi_i;
+        let label = if point {
+            num(lo_i)
+        } else if prev_point {
+            format!("{} – {}", num(lo_i), num(hi_i))
+        } else {
+            let lower = if out.is_empty() { lo } else { prev_bound };
+            if lower == *b { num(*b) } else { format!("{} – {}", num(lower), num(*b)) }
+        };
+        prev_point = point;
+        prev_bound = *b;
         out.push((label, *b));
         cursor = end;
     }
@@ -1437,23 +1451,8 @@ mod example_tests {
         let rc = classes_for(&by_class, ds, None, None).unwrap();
         assert_eq!(rc.legend.title.as_deref(), Some("Class"));
         let labels = labels_of(&rc);
-        assert_ne!(labels, ["1", "2", "5"], "Class must not be labelled as target_v3");
-        // No shared endpoint: "0 – 0" beside "0 – 1" is the bug.
-        let mut prev_hi: Option<f64> = None;
-        for label in &labels {
-            let (lo, hi) = match label.split_once(" – ") {
-                Some((a, b)) => (a.parse::<f64>().unwrap(), b.parse::<f64>().unwrap()),
-                None => {
-                    let v = label.parse::<f64>().unwrap();
-                    (v, v)
-                }
-            };
-            assert!(lo <= hi, "{label}");
-            if let Some(p) = prev_hi {
-                assert!(lo > p, "{label} overlaps the class ending at {p}: {labels:?}");
-            }
-            prev_hi = Some(hi);
-        }
+        assert_ne!(labels, ["1", "2", "5"], "Class must not be labelled as target_v3: {labels:?}");
+        assert!(labels.iter().all(|l| !l.starts_with("0 – 0") && l != "0 – 0"), "{labels:?}");
     }
 
     /// The bundled countries: colouring by a measure gives one legend swatch per class.

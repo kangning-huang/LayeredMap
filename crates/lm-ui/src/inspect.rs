@@ -315,24 +315,9 @@ fn style_form(shell: &mut Shell, ui: &mut Ui, t: &Theme, l: &DocLayer) {
     let measures = fields_with(l, |r| matches!(r, FieldRole::Measure(_)));
     let categories = fields_with(l, |r| r == FieldRole::Category);
     let mut s = l.style.clone();
-    // Smooth / Groups sits above the field that drives it. The field used to be the row above
-    // this toggle, so a short scroll hid "Color" while Palette, Groups and Labels stayed in
-    // view — Labels then looked like the field the colours came from.
-    if s.color_by.as_ref().is_some_and(|c| !c.categories)
-        && let Some(cb) = s.color_by.as_mut()
-    {
-        form::indented(ui, |ui| {
-            let smooth = cb.classes == Classes::Smooth;
-            match form::segmented(ui, t, usize::from(!smooth), &[tl!("Smooth"), tl!("Groups")], ui.available_width()) {
-                Some(0) => cb.classes = Classes::Smooth,
-                Some(_) => cb.classes = Classes::Groups { count: 5, equal_steps: false },
-                None => {}
-            }
-        });
-        ui.add_space(2.0);
-    }
     // Color: the field whose values choose the fill. A whole-number field with few values is
-    // still a range here (1, 2, 5), not a category palette, so Groups and the legend follow it.
+    // still a range here (1, 2, and 5), not a category palette, so Groups and the legend follow it.
+    // Labels, below, only draw text.
     let current = s.color_by.as_ref().map(|c| c.field.clone());
     form::row(ui, t, tl!("Color"), |ui| {
         egui::ComboBox::from_id_salt(("lm-color-by", id.0))
@@ -376,6 +361,15 @@ fn style_form(shell: &mut Shell, ui: &mut Ui, t: &Theme, l: &DocLayer) {
         });
     }
     if let Some(cb) = s.color_by.as_mut().filter(|c| !c.categories) {
+        form::indented(ui, |ui| {
+            let smooth = cb.classes == Classes::Smooth;
+            match form::segmented(ui, t, usize::from(!smooth), &[tl!("Smooth"), tl!("Groups")], ui.available_width()) {
+                Some(0) => cb.classes = Classes::Smooth,
+                Some(_) => cb.classes = Classes::Groups { count: 5, equal_steps: false },
+                None => {}
+            }
+        });
+        ui.add_space(2.0);
         form::row(ui, t, tl!("Palette"), |ui| {
             if let Some(p) = palette_tiles(ui, t, &cb.palette) {
                 cb.palette = p.into();
