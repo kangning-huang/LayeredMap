@@ -400,4 +400,32 @@ mod tests {
         assert_eq!(open("even", even), (0.0, 9_999.0));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// World Mollweide GeoTIFFs (ESRI:54009, no EPSG code): uint32 with nodata 2³²−1 and float32
+    /// with nodata −1. They open, sit on the parcels' NY/NJ area, and the nodata value is not a
+    /// cell the map would paint.
+    #[test]
+    fn mollweide_geotiffs_open_and_hide_nodata() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/S1");
+        for name in ["raster_uint32_229kb.tif", "raster_float32_315kb.tif", "raster_uint32_774kb.tif"] {
+            let path = dir.join(name);
+            let l = super::super::import_path(&path, &super::super::Ctx::detached(super::super::Ticket::default()))
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+                .remove(0);
+            let e = l.profile.extent_wgs84.unwrap_or_else(|| panic!("{name}: no extent"));
+            assert!(e.min_x < -73.58 && e.max_x > -74.35 && e.min_y < 41.00 && e.max_y > 40.42, "{name}: {e:?}");
+            let band = l.profile.bands.first().unwrap_or_else(|| panic!("{name}: no band"));
+            let (lo, hi) = (band.min.unwrap_or(f64::NAN), band.max.unwrap_or(f64::NAN));
+            if name.contains("float") {
+                assert_eq!(band.nodata.value, Some(-1.0), "{name}");
+                assert!(lo >= 0.0 && hi > 0.0 && hi <= 1.0, "{name}: {lo}..{hi}");
+            } else {
+                assert_eq!(band.nodata.value, Some(4_294_967_295.0), "{name}");
+                assert!(lo >= 0.0 && hi > 1_000.0 && hi < 1.0e7, "{name}: {lo}..{hi}");
+            }
+            let super::LayerData::Raster(r) = &l.data else { panic!("{name}") };
+            assert_eq!((r.width, r.height), (842, 557), "{name}");
+            assert!(r.value(0, 0, 0).is_some() || r.value(0, 400, 200).is_some(), "{name}: no drawn cell");
+        }
+    }
 }

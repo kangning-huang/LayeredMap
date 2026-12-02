@@ -4,7 +4,7 @@
 use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Ui, vec2};
 
 use lm_core::document::{Classes, ColorBy, DocLayer, LabelStyle, SizeBy, Style};
-use lm_core::model::{FieldRole, LayerId, LayerKind};
+use lm_core::model::{DataType, FieldRole, LayerId, LayerKind};
 use lm_core::palette;
 use lm_core::{i18n, tl, tn};
 use lm_jobs::import::LayerData;
@@ -315,7 +315,9 @@ fn style_form(shell: &mut Shell, ui: &mut Ui, t: &Theme, l: &DocLayer) {
     let measures = fields_with(l, |r| matches!(r, FieldRole::Measure(_)));
     let categories = fields_with(l, |r| r == FieldRole::Category);
     let mut s = l.style.clone();
-    // Color.
+    // Color: the field whose values choose the fill. A whole-number field with few values is
+    // still a range here (1, 2, and 5), not a category palette, so Groups and the legend follow it.
+    // Labels, below, only draw text.
     let current = s.color_by.as_ref().map(|c| c.field.clone());
     form::row(ui, t, tl!("Color"), |ui| {
         egui::ComboBox::from_id_salt(("lm-color-by", id.0))
@@ -327,7 +329,8 @@ fn style_form(shell: &mut Shell, ui: &mut Ui, t: &Theme, l: &DocLayer) {
                 }
                 for f in measures.iter().chain(&categories) {
                     if ui.selectable_label(current.as_deref() == Some(f), f).clicked() {
-                        let cat = categories.contains(f);
+                        let numeric = l.field(f).is_some_and(|p| matches!(p.dtype, DataType::Integer | DataType::Float));
+                        let cat = categories.contains(f) && !numeric;
                         let unit = l.field(f).and_then(|p| p.unit.value.clone());
                         let pal = if palette::is_temperature(unit.as_deref()) { "heat" } else { "viridis" };
                         s.color_by = Some(ColorBy {

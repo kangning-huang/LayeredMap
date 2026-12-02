@@ -450,6 +450,63 @@ pub fn quantile_breaks(sorted: &[f64], n: usize) -> Vec<f64> {
     b
 }
 
+/// The distinct values of an ascending slice, in order.
+fn distinct_sorted(sorted: &[f64]) -> Vec<f64> {
+    let mut out = Vec::new();
+    for v in sorted {
+        if out.last().copied() != Some(*v) {
+            out.push(*v);
+        }
+    }
+    out
+}
+
+/// Legend label and upper bound for each non-empty group.
+///
+/// Equal steps, and equal-count classes that hold a spread of values, keep the break labels
+/// ("1980 – 1991.5", "12,000 – 40,000"). A class that is one repeated value is that value
+/// ("0", not "0 – 0"). The class after one of those starts at its own minimum, so it does not
+/// share that number ("1", then "2 – 15", not "0 – 1" and "1 – 15").
+fn group_labels(sorted: &[f64], breaks: &[f64], equal_steps: bool, lo: f64, num: &dyn Fn(f64) -> String) -> Vec<(String, f64)> {
+    if equal_steps {
+        let mut prev = lo;
+        return breaks
+            .iter()
+            .map(|b| {
+                let label = if prev == *b { num(*b) } else { format!("{} – {}", num(prev), num(*b)) };
+                prev = *b;
+                (label, *b)
+            })
+            .collect();
+    }
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    let mut prev_point = false;
+    let mut prev_bound = lo;
+    for b in breaks {
+        let end = sorted.partition_point(|v| *v <= *b);
+        if end <= cursor {
+            continue;
+        }
+        let lo_i = sorted[cursor];
+        let hi_i = sorted[end - 1];
+        let point = lo_i == hi_i;
+        let label = if point {
+            num(lo_i)
+        } else if prev_point {
+            format!("{} – {}", num(lo_i), num(hi_i))
+        } else {
+            let lower = if out.is_empty() { lo } else { prev_bound };
+            if lower == *b { num(*b) } else { format!("{} – {}", num(lower), num(*b)) }
+        };
+        prev_point = point;
+        prev_bound = *b;
+        out.push((label, *b));
+        cursor = end;
+    }
+    out
+}
+
 /// Upper bounds of `n` equal steps between the minimum and maximum.
 pub fn equal_breaks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
     if n == 0 || !lo.is_finite() || !hi.is_finite() {
@@ -551,14 +608,24 @@ pub fn row_classes(
                     }
                     Classes::Groups { count, equal_steps } => {
                         let k = usize::from(count.clamp(2, 7));
-                        let breaks = if equal_steps { equal_breaks(lo, hi, k) } else { quantile_breaks(&sorted, k) };
-                        let colors = palette::classes(&cb.palette, breaks.len());
-                        let mut prev = lo;
-                        for (b, c) in breaks.iter().zip(&colors) {
-                            legend.items.push(LegendItem::Swatch { color: *c, label: format!("{} – {}", num(prev), num(*b)) });
-                            prev = *b;
+                        // Fewer distinct values than groups: one class per value. Quantiles
+                        // would merge them and the legend would overlap ("1 – 2", "2 – 5").
+                        let distinct = distinct_sorted(&sorted);
+                        let breaks = if !equal_steps && distinct.len() <= k {
+                            distinct
+                        } else if equal_steps {
+                            equal_breaks(lo, hi, k)
+                        } else {
+                            quantile_breaks(&sorted, k)
+                        };
+                        let labelled = group_labels(&sorted, &breaks, equal_steps, lo, &num);
+                        let colors = palette::classes(&cb.palette, labelled.len());
+                        let mut bounds = Vec::with_capacity(labelled.len());
+                        for ((label, b), c) in labelled.iter().zip(&colors) {
+                            legend.items.push(LegendItem::Swatch { color: *c, label: label.clone() });
+                            bounds.push(*b);
                         }
-                        ColorScale::Groups { breaks, colors }
+                        ColorScale::Groups { breaks: bounds, colors }
                     }
                 };
                 for (r, slot) in color_of_row.iter_mut().enumerate() {
@@ -1238,6 +1305,79 @@ mod tests {
         assert_eq!(quantile_breaks(&[1.0, 1.0, 1.0], 5), [1.0]);
     }
 
+    fn ints(class: i64, target: i64, n: usize, ds: &mut Dataset) {
+        for k in 0..n {
+            ds.push(Some(Geometry::Point(Coord::new(k as f64, 0.0))), vec![Value::Int(class), Value::Int(target)]);
+        }
+    }
+
+    fn swatch_labels(rc: &RowClasses) -> Vec<String> {
+        rc.legend.items.iter().filter_map(|i| if let LegendItem::Swatch { label, .. } = i { Some(label.clone()) } else { None }).collect()
+    }
+
+    /// Five equal-count groups on a field shaped like parcels' Class (most rows 0, then 1, then
+    /// a tail to 15) must not print overlapping bounds. The same groups on a field with only
+    /// the values 1, 2 and 5 names those values, and the fill uses that legend colour.
+    #[test]
+    fn grouped_legend_matches_the_values_that_take_each_color() {
+        let mut ds = Dataset::new(
+            "p",
+            GeometryType::Point,
+            vec![Field::new("Class", FieldType::Integer), Field::new("target_v3", FieldType::Integer)],
+        );
+        ints(0, 1, 130, &mut ds);
+        ints(1, 2, 45, &mut ds);
+        for (v, n) in [(2, 2), (4, 2), (5, 2), (6, 2), (7, 2), (8, 2), (9, 2), (10, 2), (11, 2), (12, 2), (13, 2), (14, 2), (15, 1)] {
+            ints(v, 5, n, &mut ds);
+        }
+        let (mut l, _) = districts();
+        l.profile.fields =
+            vec![field("Class", FieldRole::Measure(MeasureKind::Unknown), None), field("target_v3", FieldRole::Category, None)];
+        l.style.color_by = Some(ColorBy {
+            field: "Class".into(),
+            categories: false,
+            classes: Classes::Groups { count: 5, equal_steps: false },
+            palette: "viridis".into(),
+            per_km2: false,
+            fit_to_view: false,
+        });
+        let rc = row_classes(&l, &ds, None, None, &|_| None).unwrap();
+        assert_eq!(rc.legend.title.as_deref(), Some("Class"));
+        assert_eq!(swatch_labels(&rc), ["0", "1", "2 – 15"]);
+        let class = field_index(&ds, "Class").unwrap();
+        let swatches: Vec<Rgba> =
+            rc.legend.items.iter().filter_map(|i| if let LegendItem::Swatch { color, .. } = i { Some(*color) } else { None }).collect();
+        for (r, v) in (0..ds.features.len()).map(|r| (r, cell_number(&ds, r, class).unwrap())) {
+            let got = rc.combos[usize::from(rc.index[r])].0;
+            let expect = if v <= 0.0 {
+                swatches[0]
+            } else if v <= 1.0 {
+                swatches[1]
+            } else {
+                swatches[2]
+            };
+            assert_eq!(got, expect, "Class {v} at row {r}");
+        }
+
+        l.style.color_by.as_mut().unwrap().field = "target_v3".into();
+        let rc = row_classes(&l, &ds, None, None, &|_| None).unwrap();
+        assert_eq!(rc.legend.title.as_deref(), Some("target_v3"));
+        assert_eq!(swatch_labels(&rc), ["1", "2", "5"]);
+        let target = field_index(&ds, "target_v3").unwrap();
+        let swatches: Vec<Rgba> =
+            rc.legend.items.iter().filter_map(|i| if let LegendItem::Swatch { color, .. } = i { Some(*color) } else { None }).collect();
+        for r in 0..ds.features.len() {
+            let v = cell_number(&ds, r, target).unwrap();
+            let got = rc.combos[usize::from(rc.index[r])].0;
+            let expect = match v as i64 {
+                1 => swatches[0],
+                2 => swatches[1],
+                _ => swatches[2],
+            };
+            assert_eq!(got, expect, "target_v3 {v}");
+        }
+    }
+
     #[test]
     fn presets_follow_the_fields() {
         let (l, _) = districts();
@@ -1258,6 +1398,62 @@ mod tests {
 #[cfg(test)]
 mod example_tests {
     use super::*;
+
+    /// parcels_sample.gpkg: colouring by target_v3 (values 1, 2, 5) uses that field in the
+    /// legend and on the fill. Colouring by Class does not borrow target_v3's numbers, and its
+    /// class labels do not overlap.
+    #[test]
+    fn parcels_sample_legend_follows_the_color_field() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/S1/parcels_sample.gpkg");
+        let layers = crate::import::import_path(&path, &crate::import::Ctx::detached(crate::import::Ticket::default())).unwrap();
+        let l0 = &layers[0];
+        let crate::import::LayerData::Vector(ds) = &l0.data else { panic!("parcels") };
+        let mut style = lm_core::document::Style::for_profile(&l0.profile, OKABE_ITO[0]);
+        style.color_by = Some(lm_core::document::ColorBy {
+            field: "target_v3".into(),
+            categories: false,
+            classes: Classes::Groups { count: 5, equal_steps: false },
+            palette: "viridis".into(),
+            per_km2: false,
+            fit_to_view: false,
+        });
+        style.labels = Some(lm_core::document::LabelStyle { field: "target_v3".into(), size: 12.0 });
+        let layer = DocLayer::new(lm_core::model::LayerId(1), "parcels".into(), l0.profile.clone(), style);
+        let labels_of = |rc: &RowClasses| -> Vec<String> {
+            rc.legend
+                .items
+                .iter()
+                .filter_map(|i| if let LegendItem::Swatch { label, .. } = i { Some(label.clone()) } else { None })
+                .collect()
+        };
+        let rc = classes_for(&layer, ds, None, None).unwrap();
+        assert_eq!(rc.legend.title.as_deref(), Some("target_v3"));
+        let labels = labels_of(&rc);
+        assert_eq!(labels, ["1", "2", "5"], "{labels:?}");
+        let fi = field_index(ds, "target_v3").unwrap();
+        let swatches: Vec<Rgba> =
+            rc.legend.items.iter().filter_map(|i| if let LegendItem::Swatch { color, .. } = i { Some(*color) } else { None }).collect();
+        assert_eq!(swatches.len(), 3);
+        for r in 0..ds.features.len() {
+            let v = cell_number(ds, r, fi).unwrap();
+            let got = rc.combos[usize::from(rc.index[r])].0;
+            let expect = match v as i64 {
+                1 => swatches[0],
+                2 => swatches[1],
+                5 => swatches[2],
+                other => panic!("unexpected target_v3 {other}"),
+            };
+            assert_eq!(got, expect, "row {r} target_v3 {v}");
+        }
+
+        let mut by_class = layer.clone();
+        by_class.style.color_by.as_mut().unwrap().field = "Class".into();
+        let rc = classes_for(&by_class, ds, None, None).unwrap();
+        assert_eq!(rc.legend.title.as_deref(), Some("Class"));
+        let labels = labels_of(&rc);
+        assert_ne!(labels, ["1", "2", "5"], "Class must not be labelled as target_v3: {labels:?}");
+        assert!(labels.iter().all(|l| !l.starts_with("0 – 0") && l != "0 – 0"), "{labels:?}");
+    }
 
     /// The bundled countries: colouring by a measure gives one legend swatch per class.
     #[test]

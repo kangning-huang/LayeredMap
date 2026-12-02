@@ -3,7 +3,8 @@
 //! Supports grey, RGB(A), palette and multiband images of any integer or floating-point pixel
 //! type, stored in strips or tiles, chunky or planar, uncompressed or compressed with Deflate, LZW,
 //! PackBits or JPEG. Georeferencing comes from the GeoTIFF tags (pixel scale and tie point, or a
-//! transformation matrix without rotation) and the EPSG code in the GeoKey directory.
+//! transformation matrix without rotation) and the coordinate system: an EPSG code in the GeoKey
+//! directory, a projection the keys describe, or an Esri PE string in the citation.
 
 use std::io::{Read, Seek};
 
@@ -50,7 +51,7 @@ fn geo_tags<R: Read + Seek>(dec: &mut Decoder<R>) -> Result<Geo> {
     // A projection the keys don't describe well enough is left unknown (the open goes on, and fails
     // later only if the coordinates aren't degrees), its reason kept for the message.
     let mut custom_error = None;
-    let (code, crs) = if user_defined {
+    let (mut code, mut crs) = if user_defined {
         match custom_crs(&keys, &gdoubles, &gascii) {
             Ok(crs) => (None, Some(crs)),
             Err(e) => {
@@ -62,6 +63,24 @@ fn geo_tags<R: Read + Seek>(dec: &mut Decoder<R>) -> Result<Geo> {
         let code = key(3072).filter(usable).or(key(2048).filter(usable)).map(u32::from);
         (code, code.and_then(Crs::from_epsg))
     };
+    // ModelType 32767 (user-defined) with no EPSG code often stores the projection only as an
+    // Esri PE string in the ASCII citation, not as ProjCoordTrans keys. World Mollweide
+    // (ESRI:54009) is one of these.
+    if crs.is_none()
+        && let Some(wkt) = embedded_wkt(&gascii)
+    {
+        match super::wkt::crs_from_wkt(wkt) {
+            Ok(c) => {
+                crs = Some(c);
+                code = None;
+            }
+            Err(e) => {
+                if custom_error.is_none() {
+                    custom_error = Some(e);
+                }
+            }
+        }
+    }
 
     let transform = if let Some(m) = doubles(dec, 34264).filter(|m| m.len() >= 8) {
         let at = |i: usize| m.get(i).copied().unwrap_or(0.0);
@@ -162,6 +181,29 @@ fn geokey(keys: &[u16], doubles: &[f64], ascii: &str, k: u16) -> Option<KeyValue
             .map(|s| KeyValue::Ascii(s.trim_end_matches(['|', '\0']).to_string())),
         _ => None,
     }
+}
+
+/// A WKT coordinate system embedded in a GeoTIFF's ASCII parameters (an Esri PE string in the
+/// citation). The text around it (`ESRI PE String = `) is not part of the WKT.
+fn embedded_wkt(ascii: &str) -> Option<&str> {
+    let start = ["PROJCS[", "GEOGCS[", "PROJCRS[", "GEOGCRS["].iter().filter_map(|k| ascii.find(k)).min()?;
+    let s = ascii.get(start..)?;
+    let mut depth = 0i32;
+    let mut quoted = false;
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '[' | '(' if !quoted => depth += 1,
+            ']' | ')' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return s.get(..=i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A user-defined projection from a file's GeoKeys, as a PROJ definition.
@@ -329,15 +371,33 @@ fn palette_patches<R: Read + Seek>(r: &mut R) -> Vec<(u64, [u8; 2])> {
             }
             let mut entries = vec![0u8; usize::try_from(n * entry_len).ok()?];
             r.read_exact(&mut entries).ok()?;
+            let mut samples = 1u16;
+            let mut planar_at: Option<(u64, u16)> = None;
             for (i, e) in entries.chunks(entry_len as usize).enumerate() {
-                // PhotometricInterpretation (262), a SHORT, its value inline.
-                if u16_(e)? == 262 && u16_(e.get(2..)?)? == 3 {
-                    let value_at = if big { 12 } else { 8 };
-                    if u16_(e.get(value_at..)?)? == 3 {
-                        let at = ifd + count_len + i as u64 * entry_len + value_at as u64;
-                        patches.push((at, if little { [1, 0] } else { [0, 1] }));
-                    }
+                let tag = u16_(e)?;
+                let ty = u16_(e.get(2..)?)?;
+                let value_at = if big { 12 } else { 8 };
+                let inline = u16_(e.get(value_at..)?);
+                // PhotometricInterpretation (262), a SHORT, its value inline. Palette (3) is
+                // shown to the decoder as grey (1); the colour table is read separately.
+                if tag == 262 && ty == 3 && inline == Some(3) {
+                    let at = ifd + count_len + i as u64 * entry_len + value_at as u64;
+                    patches.push((at, if little { [1, 0] } else { [0, 1] }));
                 }
+                if tag == 277 && ty == 3 {
+                    samples = inline.unwrap_or(1);
+                }
+                // PlanarConfiguration (284) = 2 means separate planes. One sample has nothing
+                // to separate; GDAL still writes 2, and the decoder then refuses the image.
+                if tag == 284 && ty == 3 {
+                    let at = ifd + count_len + i as u64 * entry_len + value_at as u64;
+                    planar_at = Some((at, inline.unwrap_or(1)));
+                }
+            }
+            if samples <= 1
+                && let Some((at, 2)) = planar_at
+            {
+                patches.push((at, if little { [1, 0] } else { [0, 1] }));
             }
             let mut next = [0u8; 8];
             r.read_exact(&mut next[..next_len]).ok()?;
@@ -1199,5 +1259,39 @@ mod tests {
         let mut odd = keys;
         odd[27] = 99; // ProjCoordTransGeoKey
         assert!(custom_crs(&odd, &doubles, "").is_err());
+    }
+
+    /// World Mollweide (ESRI:54009) stored as ModelType 32767 plus an Esri PE string, with no
+    /// EPSG code: uint32 nodata 2³²−1, float32 nodata −1, Deflate strips of two rows, and a
+    /// planar flag on a single band. The same study area as the parcels sample, in metres.
+    #[test]
+    fn esri_mollweide_geotiffs_open_in_place() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/S1");
+        for name in ["raster_uint32_229kb.tif", "raster_float32_315kb.tif", "raster_uint32_774kb.tif"] {
+            let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let r = read(std::io::Cursor::new(&bytes), name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!((r.width, r.height, r.band_count()), (842, 557, 1), "{name}");
+            let proj = r.crs.custom_def().map(|d| d.proj4.clone()).unwrap_or_else(|| panic!("{name}: {:?}", r.crs));
+            assert!(proj.contains("+proj=moll"), "{name}: {proj}");
+            let e = r.extent();
+            // The parcels' NY/NJ box, in longitude/latitude.
+            assert!(
+                e.min_x < -73.58 && e.max_x > -74.35 && e.min_y < 41.00 && e.max_y > 40.42,
+                "{name}: extent {e:?} does not cover the study area"
+            );
+            let band = r.bands.first().unwrap_or_else(|| panic!("{name}: no band"));
+            // The declared sentinel must not be a measurement, and it must not leak into the
+            // range when it isn't exactly the f32 the pixels use.
+            let sentinel = r.nodata.unwrap_or_else(|| panic!("{name}: no nodata"));
+            assert!(!r.is_valid(sentinel as f32), "{name}");
+            assert!(band.data.iter().all(|v| *v < 1.0e7), "{name}: a no-data sentinel was read as data");
+            if name.contains("float") {
+                assert_eq!(sentinel, -1.0, "{name}");
+                assert!(band.stats.min >= 0.0 && band.stats.max > 0.0 && band.stats.max <= 1.0, "{name}: {:?}", band.stats);
+            } else {
+                assert_eq!(sentinel, 4_294_967_295.0, "{name}");
+                assert!(band.stats.min >= 0.0 && band.stats.max > 1_000.0 && band.stats.max < 1.0e7, "{name}: {:?}", band.stats);
+            }
+        }
     }
 }

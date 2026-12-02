@@ -74,6 +74,7 @@ without them they print "skipped".
 | B1–B20 | — | — | owner-supplied |
 | X1–X4 | `generated/X1/` … `generated/X4/` | — | generated (`cargo xtask fixtures`) |
 | X5 | `X5/` (also `generated/X5/`) | CSV cells beginning with =, +, - or @: no formula injection on export | present |
+| S1 | `S1/` | legend classes for a few integer values, and World Mollweide GeoTIFFs (uint32 nodata 2³²−1, float32 nodata −1) that carry only an Esri PE string | present |
 
 ## `expected.json` conventions
 
