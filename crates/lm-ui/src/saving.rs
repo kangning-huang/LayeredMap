@@ -971,6 +971,36 @@ mod tests {
         close
     }
 
+    // PR 79. Exercise cancellations and delayed frame delivery before and after Don't Save.
+    #[test]
+    fn history_discard_retries_until_the_window_closes() {
+        for cancels in 0..=3 {
+            let ctx = egui::Context::default();
+            let mut s = shell(&ctx);
+            let area = lm_jobs::import::drawn_area("Area", &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]).unwrap();
+            s.ws.add_imported(vec![area], 1);
+            s.doc_file.confirm_close = true;
+            s.doc_file.edited = true;
+            let before = s.ws.doc.clone();
+            for _ in 0..cancels {
+                assert!(!may_close(&mut s));
+                answer_close(&mut s, &ctx, 1, 0.0);
+                assert!(!follow_up_close(&ctx, &mut s));
+            }
+            assert!(!may_close(&mut s));
+            for _ in 0..=cancels {
+                assert!(!follow_up_close(&ctx, &mut s));
+            }
+            answer_close(&mut s, &ctx, 0, 0.0);
+            for frame in 1..=6 {
+                assert!(follow_up_close(&ctx, &mut s), "cancels={cancels} frame={frame}");
+                assert!(may_close(&mut s));
+                assert!(s.file_requests.is_empty() && s.doc_file.path.is_none());
+                assert_eq!(s.ws.doc, before);
+            }
+        }
+    }
+
     /// An Untitled map opened from layer files: Don't Save must quit without writing a file.
     ///
     /// The window close that opened "Save changes?" is cancelled in `logic` before the button

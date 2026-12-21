@@ -64,7 +64,7 @@
 use std::collections::HashMap;
 
 use crate::control::Control;
-use crate::zonal::{self, Grid, MemoryBand, RasterSource, ZonalError};
+use crate::zonal::{self, Authalic, Grid, MemoryBand, RasterSource, ZonalError};
 use rustgis_data::Geometry;
 use rustgis_data::raster::{Crs, Transformer};
 use rustgis_geom::Coord;
@@ -74,10 +74,6 @@ pub const STRIP_CELLS: usize = 1 << 18;
 
 /// Most cells of another raster read in one window.
 pub const WINDOW_CELLS: usize = 1 << 20;
-
-/// WGS 84 semi-major axis (m) and flattening (as in the zonal module).
-const WGS84_A: f64 = 6_378_137.0;
-const WGS84_F: f64 = 1.0 / 298.257_223_563;
 
 const PHASE_CELLS: &str = "Finding the cells that meet the conditions";
 const PHASE_TRACE: &str = "Drawing the outlines of the areas";
@@ -405,27 +401,6 @@ impl Fetch {
 
 // ---- Cell areas -------------------------------------------------------------------------------
 
-/// The authalic function of WGS 84 (the zonal module's, which keeps it private).
-#[derive(Clone, Copy, Debug)]
-struct Authalic {
-    e: f64,
-    e2: f64,
-    half_b2: f64,
-}
-
-impl Authalic {
-    fn wgs84() -> Authalic {
-        let e2 = WGS84_F * (2.0 - WGS84_F);
-        let b = WGS84_A * (1.0 - WGS84_F);
-        Authalic { e: e2.sqrt(), e2, half_b2: 0.5 * b * b }
-    }
-
-    fn q(&self, lat_deg: f64) -> f64 {
-        let s = lat_deg.clamp(-90.0, 90.0).to_radians().sin();
-        s / (1.0 - self.e2 * s * s) + (self.e * s).atanh() / self.e
-    }
-}
-
 struct CellAreas {
     grid: Grid,
     geographic: bool,
@@ -468,13 +443,7 @@ impl CellAreas {
         for r in 0..nr {
             for c in 0..w {
                 let p = [corners[r * cw + c], corners[r * cw + c + 1], corners[(r + 1) * cw + c + 1], corners[(r + 1) * cw + c]];
-                let mut s2 = 0.0;
-                for i in 0..4 {
-                    let (a, b) = (p[i], p[(i + 1) % 4]);
-                    s2 += a.0 * b.1 - b.0 * a.1;
-                }
-                let area = self.au.half_b2 * 0.5 * s2.abs();
-                out.push(if area.is_finite() { area } else { 0.0 });
+                out.push(self.au.cell_area(p));
             }
         }
         Ok(())

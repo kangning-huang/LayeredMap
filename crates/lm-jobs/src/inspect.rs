@@ -1315,6 +1315,67 @@ mod tests {
         rc.legend.items.iter().filter_map(|i| if let LegendItem::Swatch { label, .. } = i { Some(label.clone()) } else { None }).collect()
     }
 
+    // fdea67b. The same integer is a year in one field and a grouped quantity in the other.
+    #[test]
+    fn history_year_rendering_depends_on_the_field() {
+        for name in ["year", "gdp_year", "YearBuilt", "fiscal_yr"] {
+            let mut data = Dataset::new(
+                "values",
+                GeometryType::Point,
+                vec![Field::new(name, FieldType::Integer), Field::new("population", FieldType::Integer)],
+            );
+            for year in 1000..=2100 {
+                ints(year, year, 1, &mut data);
+                let row = data.features.len() - 1;
+                assert_eq!(cell_text(&data, row, 0).unwrap(), year.to_string());
+                assert_eq!(cell_text(&data, row, 1).unwrap(), format!("{},{:03}", year / 1000, year % 1000));
+            }
+        }
+    }
+
+    // PR 80. Exhaust all group counts and distinct counts that should yield singletons.
+    #[test]
+    fn history_singleton_groups_name_their_rows_and_colors() {
+        for count in 2..=7 {
+            for distinct in 1..=count {
+                for skew in [1, 3, 41] {
+                    let mut ds = Dataset::new(
+                        "p",
+                        GeometryType::Point,
+                        vec![Field::new("Class", FieldType::Integer), Field::new("other", FieldType::Integer)],
+                    );
+                    for v in (0..distinct).rev() {
+                        ints(i64::from(v) * 3, 99, if v == 0 { skew } else { 1 }, &mut ds);
+                    }
+                    let (mut layer, _) = districts();
+                    layer.profile.fields = vec![field("Class", FieldRole::Measure(MeasureKind::Unknown), None)];
+                    layer.style.color_by = Some(ColorBy {
+                        field: "Class".into(),
+                        categories: false,
+                        classes: Classes::Groups { count, equal_steps: false },
+                        palette: "viridis".into(),
+                        per_km2: false,
+                        fit_to_view: false,
+                    });
+                    let rc = row_classes(&layer, &ds, None, None, &|_| None).unwrap();
+                    let labels: Vec<_> = (0..distinct).map(|i| (3 * i).to_string()).collect();
+                    assert_eq!(swatch_labels(&rc), labels, "count={count} skew={skew}");
+                    assert_eq!(rc.index.len(), ds.features.len());
+                    for (row, slot) in rc.index.iter().enumerate() {
+                        let text = cell_text(&ds, row, 0).unwrap();
+                        let color = rc.combos[usize::from(*slot)].0;
+                        assert!(
+                            rc.legend
+                                .items
+                                .iter()
+                                .any(|item| matches!(item,LegendItem::Swatch{color:c,label} if *c==color && *label==text))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Five equal-count groups on a field shaped like parcels' Class (most rows 0, then 1, then
     /// a tail to 15) must not print overlapping bounds. The same groups on a field with only
     /// the values 1, 2 and 5 names those values, and the fill uses that legend colour.

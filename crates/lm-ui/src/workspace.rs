@@ -2052,10 +2052,29 @@ mod third_review_tests {
         assert!(!drawable(&l.profile));
     }
 
-    /// A converted GPS copy stays converted after its text encoding is changed.
+    // 7245e36. Declining placement must work after any number of earlier placements.
     #[test]
-    fn a_gps_copy_stays_converted_after_an_encoding_change() {
-        let dir = std::env::temp_dir().join(format!("lm-amap-shp-{}", std::process::id()));
+    fn history_not_sure_after_placement_always_becomes_a_table() {
+        for repeats in 1..=4 {
+            let mut w = Workspace::default();
+            w.add_imported(open("V4/districts_gk.shp"), 1);
+            let id = w.doc.layers[0].id;
+            for _ in 0..repeats {
+                w.place_layer(id, 4549, None).unwrap();
+                w.wait_pending();
+                assert!(drawable(&w.doc.layer(id).unwrap().profile));
+            }
+            w.change_assumption(id, AssumptionKind::NoCrsProjected, Subject::Layer, Choice::not_sure(), None).unwrap();
+            w.wait_pending();
+            let p = &w.doc.layer(id).unwrap().profile;
+            assert_eq!(p.kind, LayerKind::Table);
+            assert!(!drawable(p));
+            assert_eq!(p.count, 17);
+        }
+    }
+
+    fn converted_places(prefix: &str) -> (Workspace, LayerId, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/V5");
         for ext in ["shp", "shx", "dbf"] {
@@ -2076,6 +2095,30 @@ mod third_review_tests {
         w.change_assumption(id, a.kind, a.subject, Choice::new("gcj02", "Amap"), None).unwrap();
         w.wait_pending();
         let gps = w.doc.layers.iter().find(|l| l.id != id).unwrap().id;
+        (w, gps, dir)
+    }
+
+    // Changing only the text decoder must preserve all four edges and the conversion recipe.
+    #[test]
+    fn history_changing_encoding_preserves_the_gps_copy() {
+        let (mut w, gps, dir) = converted_places("lm-amap-encodings");
+        let before = w.doc.layer(gps).unwrap().profile.clone();
+        for encoding in ["utf8", "gbk", "windows1252", "utf8", "gbk"] {
+            w.change_assumption(gps, AssumptionKind::ShapefileGbk, Subject::Layer, Choice::new(encoding, encoding), None).unwrap();
+            w.wait_pending();
+            let after = &w.doc.layer(gps).unwrap().profile;
+            assert_eq!(after.extent_wgs84, before.extent_wgs84, "{encoding}");
+            assert_eq!(after.crs, before.crs);
+            assert_eq!(after.notices.iter().filter(|n| n.starts_with("Converted from")).count(), 1);
+            assert!(after.open_questions().next().is_none());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A converted GPS copy stays converted after its text encoding is changed.
+    #[test]
+    fn a_gps_copy_stays_converted_after_an_encoding_change() {
+        let (mut w, gps, dir) = converted_places("lm-amap-shp");
         let before = w.doc.layer(gps).unwrap().profile.extent_wgs84.unwrap();
         w.change_assumption(gps, AssumptionKind::ShapefileGbk, Subject::Layer, Choice::new("utf8", "Unicode (UTF-8)"), None).unwrap();
         w.wait_pending();
@@ -2279,6 +2322,24 @@ mod row_symbol_tests {
             combos: vec![([0, 114, 178, 255], 0.0), ([230, 159, 0, 255], 0.0)],
             legend: Default::default(),
             scale: None,
+        }
+    }
+
+    // 55db6c3. Check every pair of source and style alphas, using a floating-point oracle.
+    #[test]
+    fn history_line_alpha_composes_for_every_class() {
+        let mut style = Style::for_kind(LayerKind::Lines, [0, 114, 178, 255], 4999);
+        let mut rows = classes();
+        rows.combos = (0..=255).map(|a| ([10, 20, 30, a], 0.0)).collect();
+        rows.index = (0..=255).collect();
+        for alpha in 0..=255 {
+            style.stroke[3] = alpha;
+            let actual = row_symbols(&rows, &style, LayerKind::Lines);
+            assert_eq!(actual.symbols.len(), 256);
+            for (a, sym) in actual.symbols.iter().enumerate() {
+                let expected = (a as f64 * f64::from(alpha) / 255.0).round() as u8;
+                assert_eq!(sym.stroke.a(), expected, "class alpha {a}, layer alpha {alpha}");
+            }
         }
     }
 

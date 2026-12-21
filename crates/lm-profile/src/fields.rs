@@ -34,18 +34,18 @@ pub struct CoordinateColumn {
 
 /// One cell as the profiler sees it.
 #[derive(Clone, Debug, PartialEq)]
-enum Cell {
+enum Cell<'a> {
     Null,
     Number {
         value: f64,
         integer: bool,
     },
     /// Text; `digits_with_leading_zero` for codes like "001234".
-    Text(String),
+    Text(&'a str),
     Bool(bool),
 }
 
-fn cell_from_raw(s: &str, style: NumberStyle) -> Cell {
+fn cell_from_raw(s: &str, style: NumberStyle) -> Cell<'_> {
     let t = s.trim();
     if t.is_empty() {
         return Cell::Null;
@@ -53,18 +53,18 @@ fn cell_from_raw(s: &str, style: NumberStyle) -> Cell {
     // Codes keep their leading zeros: "001234" is text, "0" and "0.5" are numbers.
     let digits = t.trim_start_matches('-');
     if digits.len() > 1 && digits.starts_with('0') && !digits.starts_with("0.") && !digits.starts_with("0,") {
-        return Cell::Text(t.to_string());
+        return Cell::Text(t);
     }
     let decimal_mark = if style == NumberStyle::DecimalComma { ',' } else { '.' };
     match parse_number_with(t, style) {
         Some(v) => Cell::Number { value: v, integer: v.fract() == 0.0 && !t.contains([decimal_mark, 'e', 'E']) },
-        None => Cell::Text(t.to_string()),
+        None => Cell::Text(t),
     }
 }
 
 /// A raw column's cells in its number style, and a note for the evidence when its commas could
 /// not be read (kept as text).
-fn raw_cells(rows: &[Vec<String>], j: usize, delimiter: Option<char>) -> (Vec<Cell>, Option<String>) {
+fn raw_cells(rows: &[Vec<String>], j: usize, delimiter: Option<char>) -> (Vec<Cell<'_>>, Option<String>) {
     fn cell(row: &[String], j: usize) -> &str {
         row.get(j).map(String::as_str).unwrap_or("")
     }
@@ -73,7 +73,7 @@ fn raw_cells(rows: &[Vec<String>], j: usize, delimiter: Option<char>) -> (Vec<Ce
     (rows.iter().map(|row| cell_from_raw(cell(row, j), style.value)).collect(), note)
 }
 
-fn cell_from_value(v: &Value, ty: FieldType) -> Cell {
+fn cell_from_value(v: &Value, ty: FieldType) -> Cell<'_> {
     match v {
         Value::Null => Cell::Null,
         Value::Int(i) => Cell::Number { value: *i as f64, integer: true },
@@ -81,15 +81,15 @@ fn cell_from_value(v: &Value, ty: FieldType) -> Cell {
         Value::Float(_) => Cell::Null,
         Value::Bool(b) => Cell::Bool(*b),
         Value::Text(s) if s.trim().is_empty() => Cell::Null,
-        Value::Text(s) => Cell::Text(s.clone()),
+        Value::Text(s) => Cell::Text(s),
     }
 }
 
 /// A date as written: `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`, optionally followed by a time.
 fn is_date(s: &str) -> bool {
     let d = s.trim().split([' ', 'T']).next().unwrap_or("");
-    let parts: Vec<&str> = d.split(['-', '/', '.']).collect();
-    let [y, m, day] = parts.as_slice() else { return false };
+    let mut parts = d.split(['-', '/', '.']);
+    let (Some(y), Some(m), Some(day), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
     let num = |p: &str, len: std::ops::RangeInclusive<usize>| len.contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit());
     if !(num(y, 4..=4) && num(m, 1..=2) && num(day, 1..=2)) {
         return false;
@@ -175,7 +175,7 @@ fn median(sorted: &[f64]) -> Option<f64> {
 /// What the profiler found for one column.
 struct Column<'a> {
     name: &'a str,
-    cells: Vec<Cell>,
+    cells: Vec<Cell<'a>>,
     declared: Option<FieldType>,
     /// Why some cells that look numeric were kept as text (their commas are ambiguous).
     note: Option<String>,
@@ -183,57 +183,60 @@ struct Column<'a> {
 
 fn profile_column(col: &Column, coords: &[CoordinateColumn], name_taken: &mut bool) -> (FieldProfile, Vec<Assumption>) {
     let n_rows = col.cells.len();
-    let values: Vec<&Cell> = col.cells.iter().filter(|c| **c != Cell::Null).collect();
-    let nulls = (n_rows - values.len()) as u64;
-    let numbers: Vec<(f64, bool)> =
-        values.iter().filter_map(|c| if let Cell::Number { value, integer } = c { Some((*value, *integer)) } else { None }).collect();
-    let texts: Vec<&str> = values.iter().filter_map(|c| if let Cell::Text(t) = c { Some(t.as_str()) } else { None }).collect();
-    let bools = values.iter().filter(|c| matches!(c, Cell::Bool(_))).count();
-    let all_numeric = !values.is_empty() && numbers.len() == values.len();
-    let all_integers = all_numeric && numbers.iter().all(|(_, i)| *i);
-    let dates = texts.iter().filter(|t| is_date(t)).count();
-    let all_dates = !texts.is_empty() && texts.len() == values.len() && dates as f64 >= 0.95 * texts.len() as f64;
-
-    let distinct: usize = {
-        let mut seen: HashSet<String> = HashSet::new();
-        for c in &values {
-            seen.insert(match c {
-                Cell::Number { value, .. } => format!("n{value}"),
-                Cell::Text(t) => format!("t{}", t.trim()),
-                Cell::Bool(b) => format!("b{b}"),
-                Cell::Null => String::new(),
-            });
+    let mut sorted = Vec::new();
+    let mut texts = Vec::new();
+    let mut booleans = [false; 2];
+    let mut nulls = 0;
+    let mut integers = true;
+    for cell in &col.cells {
+        match *cell {
+            Cell::Null => nulls += 1,
+            Cell::Number { value, integer } => {
+                sorted.push(value);
+                integers &= integer;
+            }
+            Cell::Text(text) => texts.push(text),
+            Cell::Bool(value) => booleans[usize::from(value)] = true,
         }
-        seen.len()
-    };
-    let mut sorted: Vec<f64> = numbers.iter().map(|(v, _)| *v).collect();
-    sorted.sort_by(f64::total_cmp);
+    }
+    let count = n_rows - nulls;
+    let all_numeric = count > 0 && sorted.len() == count;
+    let all_integers = all_numeric && integers;
+    let dates = texts.iter().filter(|t| is_date(t)).count();
+    let all_dates = count > 0 && texts.len() == count && dates as f64 >= 0.95 * count as f64;
+
+    // The three types occupy separate namespaces, even for "1" and 1 in the same column.
+    // Numbers are finite. The median sort groups equal values while preserving the old
+    // distinction between the display strings "-0" and "0".
+    sorted.sort_unstable_by(f64::total_cmp);
+    let distinct = sorted.chunk_by(|a, b| a.to_bits() == b.to_bits()).count()
+        + texts.iter().map(|t| t.trim()).collect::<HashSet<_>>().len()
+        + booleans.into_iter().filter(|seen| *seen).count();
     let stats = FieldStats {
         min: if all_numeric { sorted.first().copied() } else { None },
         max: if all_numeric { sorted.last().copied() } else { None },
         median: if all_numeric { median(&sorted) } else { None },
         distinct: distinct as u64,
-        nulls,
+        nulls: nulls as u64,
     };
     let dtype = match col.declared {
         Some(FieldType::Boolean) => DataType::Boolean,
-        _ if bools > 0 && bools == values.len() => DataType::Boolean,
+        _ if count > 0 && texts.is_empty() && sorted.is_empty() => DataType::Boolean,
         _ if all_dates => DataType::Date,
         _ if all_integers => DataType::Integer,
         _ if all_numeric => DataType::Float,
-        Some(FieldType::Integer) if values.is_empty() => DataType::Integer,
-        Some(FieldType::Double) if values.is_empty() => DataType::Float,
+        Some(FieldType::Integer) if count == 0 => DataType::Integer,
+        Some(FieldType::Double) if count == 0 => DataType::Float,
         _ => DataType::Text,
     };
 
     let leading_zeros = !texts.is_empty()
         && texts.iter().all(|t| t.chars().all(|c| c.is_ascii_digit()))
         && texts.iter().any(|t| t.len() > 1 && t.starts_with('0'));
-    let unique = n_rows >= 2 && nulls == 0 && distinct == values.len();
+    let unique = n_rows >= 2 && nulls == 0 && distinct == count;
     // Integers count as ID evidence only when they are dense (1, 2, 3… or 1001, 1002…): unique
     // totals such as populations are measures, not IDs.
-    let dense_integers =
-        all_integers && sorted.first().zip(sorted.last()).is_some_and(|(lo, hi)| hi - lo + 1.0 <= 2.0 * values.len() as f64);
+    let dense_integers = all_integers && sorted.first().zip(sorted.last()).is_some_and(|(lo, hi)| hi - lo + 1.0 <= 2.0 * count as f64);
     let id_name = id_like_name(col.name);
 
     let mut assumptions = Vec::new();
@@ -265,19 +268,19 @@ fn profile_column(col: &Column, coords: &[CoordinateColumn], name_taken: &mut bo
             Treatment::Silent,
             lines::IDENTIFIER,
         ));
-    } else if values.is_empty() {
+    } else if count == 0 {
         evidence = "No values.".into();
         role = Known::unknown(FieldRole::Unknown, "");
     } else if dtype == DataType::Date {
-        evidence = format!("{dates} of {} values are dates.", values.len());
+        evidence = format!("{dates} of {count} values are dates.");
         role = Known::likely(FieldRole::Date, "");
     } else if dtype == DataType::Boolean {
         evidence = "Yes/no values.".into();
         role = Known::likely(FieldRole::Category, "");
     } else if all_numeric {
         // Few distinct whole numbers that repeat: categories (codes, ratings).
-        if all_integers && distinct <= FEW_VALUES && distinct * 2 <= values.len() {
-            evidence = format!("{distinct} distinct whole numbers in {} values.", values.len());
+        if all_integers && distinct <= FEW_VALUES && distinct * 2 <= count {
+            evidence = format!("{distinct} distinct whole numbers in {count} values.");
             role = Known::likely(FieldRole::Category, "");
             assumptions.push(make(
                 AssumptionKind::FewValuesCategorical,
@@ -298,8 +301,8 @@ fn profile_column(col: &Column, coords: &[CoordinateColumn], name_taken: &mut bo
         *name_taken = true;
         evidence = if first { "Named like a name.".into() } else { "Named like a name (another name column comes first).".into() };
         role = Known::likely(FieldRole::Name, "");
-    } else if distinct <= 2 || (distinct < values.len() && (distinct <= FEW_VALUES || distinct * 2 <= values.len())) {
-        evidence = format!("{distinct} distinct values in {} rows.", values.len());
+    } else if distinct <= 2 || (distinct < count && (distinct <= FEW_VALUES || distinct * 2 <= count)) {
+        evidence = format!("{distinct} distinct values in {count} rows.");
         role = Known::likely(FieldRole::Category, "");
     } else {
         evidence = format!("Text with {distinct} distinct values.");
@@ -317,12 +320,16 @@ fn profile_column(col: &Column, coords: &[CoordinateColumn], name_taken: &mut bo
     (FieldProfile { name: col.name.to_string(), dtype, role, unit, stats: Some(stats) }, assumptions)
 }
 
-fn profile_columns(cols: &[Column], coords: &[CoordinateColumn]) -> (Vec<FieldProfile>, Vec<Assumption>) {
+// Consume one column at a time so the scratch space is independent of the table width.
+fn profile_columns<'a>(
+    cols: impl ExactSizeIterator<Item = Column<'a>>,
+    coords: &[CoordinateColumn],
+) -> (Vec<FieldProfile>, Vec<Assumption>) {
     let mut name_taken = false;
     let mut fields = Vec::with_capacity(cols.len());
     let mut assumptions = Vec::new();
     for c in cols {
-        let (f, a) = profile_column(c, coords, &mut name_taken);
+        let (f, a) = profile_column(&c, coords, &mut name_taken);
         fields.push(f);
         assumptions.extend(a);
     }
@@ -360,34 +367,24 @@ pub fn profile_fields(ds: &Dataset, raw: Option<RawTable>, coordinates: &[Coordi
     for (j, h) in raw.map_or(&[][..], |r| r.headers).iter().enumerate() {
         header_index.entry(h.trim()).or_insert(j);
     }
-    let cols: Vec<Column> = ds
-        .fields
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let raw_col = raw.and_then(|r| header_index.get(f.name.trim()).map(|j| (r, *j)));
-            let (cells, note) = match raw_col {
-                Some((r, j)) => raw_cells(r.rows, j, r.delimiter),
-                None => ((0..ds.features.len()).map(|row| cell_from_value(ds.value(row, i), f.ty)).collect(), None),
-            };
-            Column { name: &f.name, cells, declared: if raw_col.is_some() { None } else { Some(f.ty) }, note }
-        })
-        .collect();
-    profile_columns(&cols, coordinates)
+    let cols = ds.fields.iter().enumerate().map(|(i, f)| {
+        let raw_col = raw.and_then(|r| header_index.get(f.name.trim()).map(|j| (r, *j)));
+        let (cells, note) = match raw_col {
+            Some((r, j)) => raw_cells(r.rows, j, r.delimiter),
+            None => ((0..ds.features.len()).map(|row| cell_from_value(ds.value(row, i), f.ty)).collect(), None),
+        };
+        Column { name: &f.name, cells, declared: if raw_col.is_some() { None } else { Some(f.ty) }, note }
+    });
+    profile_columns(cols, coordinates)
 }
 
 /// [`profile_fields`] for a table known only by its raw strings (a CSV or sheet sample).
 pub fn profile_raw_table(raw: RawTable, coordinates: &[CoordinateColumn]) -> (Vec<FieldProfile>, Vec<Assumption>) {
-    let cols: Vec<Column> = raw
-        .headers
-        .iter()
-        .enumerate()
-        .map(|(j, h)| {
-            let (cells, note) = raw_cells(raw.rows, j, raw.delimiter);
-            Column { name: h.as_str(), cells, declared: None, note }
-        })
-        .collect();
-    profile_columns(&cols, coordinates)
+    let cols = raw.headers.iter().enumerate().map(|(j, h)| {
+        let (cells, note) = raw_cells(raw.rows, j, raw.delimiter);
+        Column { name: h.as_str(), cells, declared: None, note }
+    });
+    profile_columns(cols, coordinates)
 }
 
 #[cfg(test)]
@@ -519,6 +516,51 @@ mod tests {
         // "121.10" and "121.1" are the same number: 11 distinct values in 12 rows.
         let note = f.iter().find(|f| f.name == "note").and_then(|f| f.stats.clone()).unwrap();
         assert_eq!(note.nulls, 1);
+    }
+
+    // Distinct values drive the ID and category decisions. Compare against the old tagged
+    // display strings on every ordered triple, including mixed types and both signs of zero.
+    #[test]
+    fn distinct_and_null_counts_match_the_display_key_rule() {
+        let cases = [
+            Value::Null,
+            Value::Float(f64::NAN),
+            Value::Float(f64::INFINITY),
+            Value::Int(0),
+            Value::Float(-0.0),
+            Value::Int(1),
+            Value::Float(1.0),
+            Value::Float(1.0_f64.next_up()),
+            Value::Float(f64::MAX),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Text("true".into()),
+            Value::Text(" 1 ".into()),
+            Value::Text("1".into()),
+            Value::Text(" ".into()),
+        ];
+        for a in &cases {
+            for b in &cases {
+                for c in &cases {
+                    let rows = [a, b, c];
+                    let keys: Vec<_> = rows
+                        .iter()
+                        .filter_map(|v| match v {
+                            Value::Int(n) => Some(format!("n{}", *n as f64)),
+                            Value::Float(n) if n.is_finite() => Some(format!("n{n}")),
+                            Value::Bool(b) => Some(format!("b{b}")),
+                            Value::Text(t) if !t.trim().is_empty() => Some(format!("t{}", t.trim())),
+                            _ => None,
+                        })
+                        .collect();
+                    let d = ds(&[("value", FieldType::Text)], rows.iter().map(|v| vec![(*v).clone()]).collect());
+                    let (fields, _) = profile_fields(&d, None, &[]);
+                    let stats = fields[0].stats.as_ref().unwrap();
+                    assert_eq!(stats.nulls, 3 - keys.len() as u64, "{rows:?}");
+                    assert_eq!(stats.distinct, keys.into_iter().collect::<HashSet<_>>().len() as u64, "{rows:?}");
+                }
+            }
+        }
     }
 
     #[test]

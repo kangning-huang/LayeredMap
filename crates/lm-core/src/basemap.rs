@@ -58,92 +58,57 @@ pub const BLUE_MARBLE_TILES: &str =
     "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_NextGeneration/default/GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpeg";
 const BLUE_MARBLE_ATTRIBUTION: &str = "NASA Blue Marble (NASA Earth Observatory, GIBS)";
 
-/// The built-in providers, in chooser order: Auto (the default; light or dark with the
-/// appearance), Light, Dark, Satellite, Offline.
+const AUTO: Provider = Provider {
+    id: "auto",
+    name: crate::tn!("Auto"),
+    url_template: PROTOMAPS_ARCHIVE,
+    attribution: OSM_ATTRIBUTION,
+    max_zoom: 15,
+    offline_allowed: false,
+    export_allowed: true,
+    export_terms: "",
+    source: Source::VectorArchive,
+    look: Look::Auto,
+};
+
+const PROVIDERS: &[Provider] = &[
+    AUTO,
+    Provider { id: "light", name: crate::tn!("Light"), look: Look::Light, ..AUTO },
+    Provider { id: "dark", name: crate::tn!("Dark"), look: Look::Dark, ..AUTO },
+    Provider {
+        id: "satellite",
+        name: crate::tn!("Satellite"),
+        url_template: BLUE_MARBLE_TILES,
+        attribution: BLUE_MARBLE_ATTRIBUTION,
+        max_zoom: 8,
+        offline_allowed: false,
+        export_allowed: true,
+        export_terms: "",
+        source: Source::Imagery,
+        look: Look::Dark,
+    },
+    Provider {
+        id: "offline",
+        name: crate::tn!("Offline"),
+        url_template: "",
+        attribution: NE_ATTRIBUTION,
+        max_zoom: 8,
+        offline_allowed: true,
+        export_allowed: true,
+        export_terms: "",
+        source: Source::Offline,
+        look: Look::Light,
+    },
+];
+
+/// The built-in providers in chooser order, starting with Auto.
 pub fn providers() -> Vec<Provider> {
-    vec![
-        Provider {
-            id: "auto",
-            name: crate::tn!("Auto"),
-            url_template: PROTOMAPS_ARCHIVE,
-            attribution: OSM_ATTRIBUTION,
-            max_zoom: 15,
-            offline_allowed: false,
-            export_allowed: true,
-            export_terms: "",
-            source: Source::VectorArchive,
-            look: Look::Auto,
-        },
-        Provider {
-            id: "light",
-            name: crate::tn!("Light"),
-            url_template: PROTOMAPS_ARCHIVE,
-            attribution: OSM_ATTRIBUTION,
-            max_zoom: 15,
-            offline_allowed: false,
-            export_allowed: true,
-            export_terms: "",
-            source: Source::VectorArchive,
-            look: Look::Light,
-        },
-        Provider {
-            id: "dark",
-            name: crate::tn!("Dark"),
-            url_template: PROTOMAPS_ARCHIVE,
-            attribution: OSM_ATTRIBUTION,
-            max_zoom: 15,
-            offline_allowed: false,
-            export_allowed: true,
-            export_terms: "",
-            source: Source::VectorArchive,
-            look: Look::Dark,
-        },
-        Provider {
-            id: "satellite",
-            name: crate::tn!("Satellite"),
-            url_template: BLUE_MARBLE_TILES,
-            attribution: BLUE_MARBLE_ATTRIBUTION,
-            max_zoom: 8,
-            offline_allowed: false,
-            export_allowed: true,
-            export_terms: "",
-            source: Source::Imagery,
-            look: Look::Dark,
-        },
-        Provider {
-            id: "offline",
-            name: crate::tn!("Offline"),
-            url_template: "",
-            attribution: NE_ATTRIBUTION,
-            max_zoom: 8,
-            offline_allowed: true,
-            export_allowed: true,
-            export_terms: "",
-            source: Source::Offline,
-            look: Look::Light,
-        },
-    ]
+    PROVIDERS.to_vec()
 }
 
 /// The provider with `id`, or the default (Auto).
 pub fn provider(id: &str) -> Provider {
-    let all = providers();
-    let found = all.iter().find(|p| p.id == id).cloned();
-    match found {
-        Some(p) => p,
-        None => all.into_iter().next().unwrap_or(Provider {
-            id: "offline",
-            name: crate::tn!("Offline"),
-            url_template: "",
-            attribution: NE_ATTRIBUTION,
-            max_zoom: 8,
-            offline_allowed: true,
-            export_allowed: true,
-            export_terms: "",
-            source: Source::Offline,
-            look: Look::Light,
-        }),
-    }
+    PROVIDERS.iter().find(|p| p.id == id).cloned().unwrap_or(AUTO)
 }
 
 /// Above this zoom the offline basemap has nothing more to show (Natural Earth 1:50m).
@@ -199,6 +164,11 @@ mod tests {
         assert_eq!(p[0].id, "auto");
         assert_eq!(p[0].look, Look::Auto);
         let mut ids: Vec<&str> = p.iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["auto", "light", "dark", "satellite", "offline"]);
+        for item in &p {
+            assert_eq!(provider(item.id), *item);
+        }
+        ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), p.len());
         assert_eq!(provider("nope").id, "auto");

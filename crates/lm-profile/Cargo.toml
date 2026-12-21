@@ -17,3 +17,8 @@ encoding_rs = "0.8.42"
 
 [dev-dependencies]
 serde_json = { workspace = true }
+web-time = { workspace = true }
+
+[[bench]]
+name = "desktop_paths"
+harness = false
