@@ -14,6 +14,9 @@ mod help;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_auth;
 mod menu;
 // Native Windows hooks (the menu bar on the window), under the same rule as the macOS module.
 #[cfg(windows)]
@@ -496,6 +499,8 @@ fn main() -> eframe::Result {
     }
     #[cfg(target_os = "macos")]
     macos::install_open_handler();
+    #[cfg(target_os = "macos")]
+    macos_auth::install();
     eframe::run_native(
         app_name,
         options,

@@ -43,6 +43,7 @@ bundle. The licence audit (Gate 5) last ran on 2026-10-18.
 | Online basemap (not bundled; shown with its attribution on the map) | © OpenStreetMap contributors, through Protomaps' daily planet builds | ODbL 1.0 (data); attribution on the map |
 | Satellite basemap (not bundled) | NASA Blue Marble Next Generation, served by NASA GIBS (gibs.earthdata.nasa.gov) | NASA imagery is not subject to copyright in the United States; credit "NASA" as the source; no NASA logos and no suggestion of NASA endorsement. Replaced Sentinel-2 cloudless (EOX, CC BY-NC-SA 4.0, non-commercial) on 2026-10-18 |
 | Pro's built-in reference layers (`Contents/Resources/reference`, built by `tools/lm/reference/build_reference.py`) | Natural Earth 1:10m (public domain); WorldClim elevation | Natural Earth: public domain. WorldClim: free for non-commercial use, redistribution needs permission; owner to confirm for Pro |
+| Sign in with Apple logo (`assets/siwa`, left-aligned medium, black and white, PNG @2x/@3x and SVG) | Apple Design Resources, [Logo-Sign-in-with-Apple.dmg](https://devimages-cdn.apple.com/design/resources/download/Logo-Sign-in-with-Apple.dmg), downloaded 2026-12-21 | Apple Design Resources License (`assets/siwa/Apple-Design-Resources-License.rtf`); used only on the Mac App Store Sign in with Apple button, as Apple's Human Interface Guidelines ask |
 
 ## Example datasets in the Examples menu (2026-10-18)
 

@@ -9,7 +9,7 @@ the entitlement that unlocks Pro in the one app. Code: `crates/lm-account` (the 
 ## Pieces
 
 ```
- app (lm-account)            system browser              Supabase (international)
+ app (lm-account)            system browser*             Supabase (international)
  ───────────────            ──────────────              ────────────────────────
  PKCE verifier + state ──▶  /auth/v1/authorize  ──▶  Apple / Google / X  ──▶  Auth
  127.0.0.1:<port> ◀──────── 302 …/callback?state=…&code=…
@@ -88,7 +88,11 @@ on Windows**:
 
 The app binds port 0 (the system picks a free port), puts its own `state` into `redirect_to`'s
 query (`…/callback?state=<random>`, which Supabase keeps and to which it appends `code=`), opens
-the browser, and waits up to 10 minutes. A request with the wrong `state`, or without one, gets an
+the browser, and waits up to 10 minutes.
+
+\* Direct downloads open the system browser. The Mac App Store build uses native Sign in with
+Apple (AuthenticationServices) so that flow never leaves the app, and `ASWebAuthenticationSession`
+for the other providers; both still finish on the same loopback redirect. A request with the wrong `state`, or without one, gets an
 error page and doesn't end the wait; `error=` from the provider ends it with the provider's
 reason. The page the browser shows afterwards says to go back to the app; it loads nothing
 external.

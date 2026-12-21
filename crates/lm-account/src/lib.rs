@@ -415,6 +415,30 @@ impl Account {
         Ok(user)
     }
 
+    /// Native Sign in with Apple: exchanges the identity token from AuthenticationServices
+    /// (`POST …/token?grant_type=id_token`). Used by the Mac App Store build so Apple's sheet
+    /// finishes in the app. `nonce` is the raw nonce; Apple saw its SHA-256 hex.
+    pub fn sign_in_with_apple(&self, region: Region, id_token: &str, nonce: &str) -> Result<User, AccountError> {
+        let rc = self.region_config(region)?;
+        if id_token.is_empty() {
+            return Err(AccountError::Denied(lm_core::tn!("Sign in with Apple didn't finish.").into()));
+        }
+        if lm_net::offline() {
+            return Err(AccountError::Offline);
+        }
+        let body = serde_json::json!({"provider": "apple", "id_token": id_token, "nonce": nonce});
+        let r = self.post(rc, &url::id_token_url(&rc.auth_url), &body)?;
+        if r.status != 200 {
+            return Err(match r.status {
+                400 | 401 | 403 | 404 | 422 => AccountError::Denied(reason(&r.body)),
+                429 => AccountError::TooManyAttempts,
+                s => AccountError::Server(s, reason(&r.body)),
+            });
+        }
+        let s = Session::from_token_response(&r.body, region, (self.clock)()).map_err(|e| AccountError::Server(200, e))?;
+        self.keep(s)
+    }
+
     /// Signs in with email and password (`POST …/token?grant_type=password`). Temporary App
     /// Review path: the shipped Settings UI that calls this is behind
     /// `review-password-signin` (MAS builds only). The account stays passwordless for everyone

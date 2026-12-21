@@ -208,6 +208,7 @@ impl AccountUi {
     fn drop_sign_in(&mut self) {
         if let Some(b) = self.busy.take_if(|b| matches!(b.doing, Doing::SignIn(_) | Doing::EmailLink(_))) {
             b.cancel.store(true, Ordering::SeqCst);
+            lm_account::browser::cancel_web_auth();
         }
     }
 }
@@ -225,6 +226,14 @@ pub fn start(shell: &mut Shell) {
     account.restore();
     let region = Region::for_system(lm_ask::reference::system_region().as_deref());
     shell.account = AccountUi::new(account, region);
+}
+
+/// Mac App Store AuthenticationServices hooks, installed by the Mac app at launch.
+pub use lm_account::browser::MasAuth;
+
+/// Mac App Store AuthenticationServices hooks, installed by the Mac app at launch.
+pub fn install_mas_auth(hooks: MasAuth) {
+    lm_account::browser::install_mas_auth(hooks);
 }
 
 /// Opens Settings › Account.
@@ -380,12 +389,26 @@ fn sign_in(
     cancel: &AtomicBool,
     sent: impl FnOnce(),
 ) -> Result<Option<User>, AccountError> {
+    if let Method::Provider(Provider::Apple) = method
+        && lm_account::browser::sign_in_how(lm_account::browser::mac_app_store(), Some(Provider::Apple))
+            == lm_account::browser::SignInHow::NativeApple
+    {
+        let raw = lm_account::pkce::random_state().map_err(AccountError::Listener)?;
+        let hashed = lm_account::browser::apple_nonce_hash(&raw);
+        let id_token = lm_account::browser::native_apple(&hashed).map_err(AccountError::Listener)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AccountError::Cancelled);
+        }
+        return account.sign_in_with_apple(region, &id_token, &raw).map(Some);
+    }
     let s = account.begin(region, method)?;
     match s.url() {
-        Some(url) => lm_account::browser::open(url).map_err(AccountError::Listener)?,
+        Some(url) => lm_account::browser::open_sign_in(url).map_err(AccountError::Listener)?,
         None => sent(),
     }
-    account.complete(s, cancel, lm_account::SIGN_IN_TIMEOUT).map(Some)
+    let done = account.complete(s, cancel, lm_account::SIGN_IN_TIMEOUT);
+    lm_account::browser::cancel_web_auth();
+    done.map(Some)
 }
 
 /// The background work's outcome, once it arrives (every frame, so a sign-in that finishes
@@ -667,6 +690,12 @@ fn sign_in_buttons(shell: &mut Shell, ui: &mut Ui, t: &theme::Theme, offline: bo
     }
     if let Some(doing) = shell.account.busy().cloned() {
         let waiting = match &doing {
+            Doing::SignIn(Provider::Apple)
+                if lm_account::browser::sign_in_how(lm_account::browser::mac_app_store(), Some(Provider::Apple))
+                    == lm_account::browser::SignInHow::NativeApple =>
+            {
+                tl!("Finish signing in with Apple…").to_string()
+            }
             Doing::SignIn(_) => tl!("Finish signing in in your browser…").to_string(),
             Doing::EmailLink(e) => i18n::fmt("Sending an email to {address}…", &[("address", e)]),
             #[cfg(feature = "review-password-signin")]
@@ -689,8 +718,13 @@ fn sign_in_buttons(shell: &mut Shell, ui: &mut Ui, t: &theme::Theme, offline: bo
     }
     let mut out = None;
     for p in providers.iter().filter(|p| **p != Provider::Email) {
-        let b = egui::Button::new(RichText::new(tl!(p.button())).size(BODY)).min_size(vec2(BUTTON_W, 30.0));
-        if ui.add_enabled(!offline, b).clicked() {
+        let clicked = if *p == Provider::Apple && apple_button_shows_logo(lm_account::browser::mac_app_store()) {
+            apple_sign_in_button(ui, t, !offline)
+        } else {
+            let b = egui::Button::new(RichText::new(tl!(p.button())).size(BODY)).min_size(vec2(BUTTON_W, 30.0));
+            ui.add_enabled(!offline, b).clicked()
+        };
+        if clicked {
             out = Some(Pane::Start(Doing::SignIn(*p)));
         }
         ui.add_space(2.0);
@@ -941,6 +975,89 @@ pub(crate) fn shown(text: &str) -> String {
     text.to_string()
 }
 
+/// Official Sign in with Apple logo files from Apple Design Resources (left-aligned, medium).
+/// Black artwork sits on a white button; white artwork sits on a black button. The files include
+/// the padding Apple asks for; the button draws them at its full height and does not crop them.
+#[cfg(test)]
+const SIWA_LOGOS: &[(&str, &[u8], &str)] = &[
+    (
+        "logo-left-black-medium@2x.png",
+        include_bytes!("../../../assets/siwa/logo-left-black-medium@2x.png"),
+        "9164dbb62a9f7e3b8f5cd5ac6e5cfc71ed6390e5b8451d1dcedf156cff4b4b52",
+    ),
+    (
+        "logo-left-white-medium@2x.png",
+        include_bytes!("../../../assets/siwa/logo-left-white-medium@2x.png"),
+        "8c584f57425f657c9faca9d3f0f365d27e00d786ef3a694b4f94fbc30c546ded",
+    ),
+    (
+        "logo-left-black-medium@3x.png",
+        include_bytes!("../../../assets/siwa/logo-left-black-medium@3x.png"),
+        "2e188ce3061c80cdb829918b17f523bd0ac1082de67901159b4ff6f574b5f77a",
+    ),
+    (
+        "logo-left-white-medium@3x.png",
+        include_bytes!("../../../assets/siwa/logo-left-white-medium@3x.png"),
+        "b547faae457d5513d740cf31f677029e9dc01d4e98fa71b8131954b10b9cdd95",
+    ),
+];
+
+/// The Mac App Store button shows Apple's logo; the direct download stays text only.
+pub(crate) fn apple_button_shows_logo(mas: bool) -> bool {
+    mas
+}
+
+pub(crate) fn apple_button_title() -> &'static str {
+    "Continue with Apple"
+}
+
+#[cfg(test)]
+fn sha256_hex(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A custom Sign in with Apple button that uses Apple Design Resources artwork, sized like the
+/// other provider buttons (280×30, at least Apple's 140×30 minimum).
+fn apple_sign_in_button(ui: &mut Ui, t: &theme::Theme, enabled: bool) -> bool {
+    let height = 30.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(BUTTON_W, height), egui::Sense::click());
+    let dark = t.dark;
+    // Light background: black button. Dark background: white button.
+    let fill = if dark { egui::Color32::WHITE } else { egui::Color32::BLACK };
+    let text = if dark { egui::Color32::BLACK } else { egui::Color32::WHITE };
+    let logo_bytes: &[u8] = if dark {
+        include_bytes!("../../../assets/siwa/logo-left-black-medium@2x.png")
+    } else {
+        include_bytes!("../../../assets/siwa/logo-left-white-medium@2x.png")
+    };
+    ui.painter().rect(rect, theme::RADIUS_CONTROL, fill, egui::Stroke::NONE, egui::StrokeKind::Inside);
+    if let Some(tex) = siwa_logo_texture(ui.ctx(), dark, logo_bytes) {
+        let logo_h = height;
+        let logo_w = logo_h * (tex.size()[0] as f32 / tex.size()[1] as f32);
+        let logo = egui::Rect::from_min_size(rect.left_top(), vec2(logo_w, logo_h));
+        ui.painter().image(tex.id(), logo, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    }
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, tl!(apple_button_title()), theme::regular(BODY), text);
+    crate::a11y::label(&response, tl!(apple_button_title()));
+    enabled && response.clicked()
+}
+
+fn siwa_logo_texture(ctx: &egui::Context, dark: bool, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new(("lm-siwa-logo", dark));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(tex);
+    }
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let tex = ctx.load_texture(
+        format!("siwa-logo-{dark}"),
+        egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()),
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
 /// The values of `template`'s `{name}` placeholders in `text`, if `text` is `template` filled.
 /// Each placeholder takes the text up to the next literal part (the last one runs to the end).
 fn unfill<'a, 't>(template: &'t str, text: &'a str) -> Option<Vec<(&'t str, &'a str)>> {
@@ -1075,5 +1192,16 @@ pub(crate) mod tests {
         c.key_present = Some(false);
         assert!(!c.needs_sign_in());
         assert_eq!(c.route(), AskRoute::Unavailable);
+    }
+
+    #[test]
+    fn mas_apple_button_uses_official_design_resources_artwork() {
+        assert!(apple_button_shows_logo(true));
+        assert!(!apple_button_shows_logo(false));
+        assert_eq!(apple_button_title(), "Continue with Apple");
+        for (name, bytes, sha) in SIWA_LOGOS {
+            assert_eq!(sha256_hex(bytes), *sha, "{name}");
+            assert!(bytes.starts_with(b"\x89PNG") || bytes.starts_with(b"<?xml") || bytes.starts_with(b"<svg"), "{name}");
+        }
     }
 }
