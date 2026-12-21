@@ -465,3 +465,47 @@ fn owners_questions_total_area_and_hottest_day() {
     }
     assert!(misses.is_empty(), "{misses:#?}");
 }
+
+// b255872. An HTTP 400 downgrade is local to the model. Only tool_choice changes on retry.
+#[test]
+fn history_retry_is_model_local_and_keeps_the_request() {
+    for i in 0..6 {
+        let mut req = request(&format!("Count schools in districts {i}."), map(), vec![None, None]);
+        req.model = format!("test/isolated-retry-{i}");
+        for attempt in 0..2 {
+            let t = RefusesForced { inner: Script::new(vec![plan_call("p")]) };
+            let turn = ask(&t, &req, &Control::none());
+            assert!(matches!(turn.answer, Ok(Answer::Plan(_))), "{:?}", turn.answer.err());
+            let seen = t.inner.seen.borrow();
+            assert_eq!(seen.len(), 2 - attempt);
+            assert_eq!(seen.last().unwrap()["tool_choice"], "auto");
+            if attempt == 0 {
+                assert_eq!(seen[0]["tool_choice"], "required");
+                let mut expected = seen[0].clone();
+                expected["tool_choice"] = json!("auto");
+                assert_eq!(seen[1], expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn history_repair_names_every_bare_step_in_order() {
+    let actions = [("filter", "layer and conditions"), ("count_in", "points and areas"), ("rank_by_value", "layer and field")];
+    for first in 0..actions.len() {
+        for len in 1..=actions.len() {
+            let order: Vec<_> = actions.iter().cycle().skip(first).take(len).collect();
+            let steps: Vec<_> = order.iter().map(|(name, _)| json!({"action":name})).collect();
+            let bare = call("c1", "submit_plan", json!({"steps":steps}));
+            let t = Script::new(vec![bare, plan_call("c2")]);
+            let turn = ask(&t, &request("Count schools", map(), vec![None, None]), &Control::none());
+            assert!(matches!(turn.answer, Ok(Answer::Plan(_))));
+            let seen = t.seen.borrow();
+            let msgs = seen[1]["messages"].as_array().unwrap();
+            let repair = msgs.iter().rev().find(|m| m["role"] == "tool").unwrap()["content"].as_str().unwrap();
+            for (i, (action, required)) in order.iter().enumerate() {
+                assert!(repair.contains(&format!("step {} ({action}) needs {required}", i + 1)), "{repair}");
+            }
+        }
+    }
+}

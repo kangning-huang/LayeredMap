@@ -158,6 +158,52 @@ mod tests {
     use crate::document::tests::{profile, sample};
     use crate::model::{LayerId, LayerKind};
 
+    // Compare all short histories with a snapshot model that knows nothing about inverse ops.
+    // The invalid second op also checks rollback after a successful first op.
+    #[test]
+    fn bounded_edit_histories_match_snapshots() {
+        fn walk(d: Document, stack: UndoStack, snapshots: &[Document], cursor: usize, depth: usize) {
+            assert_eq!(d, snapshots[cursor]);
+            assert_eq!(stack.can_undo(), cursor > 0);
+            assert_eq!(stack.can_redo(), cursor + 1 < snapshots.len());
+            if depth == 0 {
+                return;
+            }
+            let id = d.layers[0].id;
+            for action in 0..5 {
+                let (mut next, mut s) = (d.clone(), stack.clone());
+                match action {
+                    0 | 1 => {
+                        let tx =
+                            if action == 0 { d.rename_tx(id, format!("Name {depth}")) } else { d.set_visible_tx(id, !d.layers[0].visible) }
+                                .unwrap();
+                        s.commit(&mut next, tx).unwrap();
+                        let mut history = snapshots[..=cursor].to_vec();
+                        history.push(next.clone());
+                        walk(next, s, &history, cursor + 1, depth - 1);
+                    }
+                    2 => {
+                        assert_eq!(s.undo(&mut next).is_some(), cursor > 0);
+                        walk(next, s, snapshots, cursor.saturating_sub(1), depth - 1);
+                    }
+                    3 => {
+                        assert_eq!(s.redo(&mut next).is_some(), cursor + 1 < snapshots.len());
+                        walk(next, s, snapshots, (cursor + 1).min(snapshots.len() - 1), depth - 1);
+                    }
+                    _ => {
+                        let mut tx = d.rename_tx(id, "rolled back").unwrap();
+                        tx.ops.push(Op::SetVisible { id: LayerId(999), from: true, to: false });
+                        assert!(s.commit(&mut next, tx).is_err());
+                        assert_eq!(s, stack);
+                        walk(next, s, snapshots, cursor, depth - 1);
+                    }
+                }
+            }
+        }
+        let start = sample();
+        walk(start.clone(), UndoStack::new(), &[start], 0, 5);
+    }
+
     #[test]
     fn undo_and_redo_round_trip() {
         let mut d = sample();

@@ -6,6 +6,7 @@
 //! no data library.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// A cell value as a filter sees it. Blank and zero stay distinct.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,11 +51,11 @@ pub struct Filter {
     pub conditions: Vec<Condition>,
 }
 
-fn text_of(c: Cell<'_>) -> Option<String> {
+fn text_of(c: Cell<'_>) -> Option<Cow<'_, str>> {
     match c {
         Cell::Empty => None,
-        Cell::Number(v) => Some(crate::filter::number_text(v)),
-        Cell::Text(t) => Some(t.trim().to_string()),
+        Cell::Number(v) => Some(Cow::Owned(number_text(v))),
+        Cell::Text(t) => Some(Cow::Borrowed(t.trim())),
     }
 }
 
@@ -89,12 +90,12 @@ impl Test {
             Test::Above(x) => number_of(c).is_some_and(|v| v > *x),
             Test::Below(x) => number_of(c).is_some_and(|v| v < *x),
             Test::Between(a, b) => number_of(c).is_some_and(|v| v >= a.min(*b) && v <= a.max(*b)),
-            Test::Before(d) => text_of(c).is_some_and(|t| t.as_str() < d.as_str()),
-            Test::After(d) => text_of(c).is_some_and(|t| t.as_str() > d.as_str()),
+            Test::Before(d) => text_of(c).is_some_and(|t| t.as_ref() < d.as_str()),
+            Test::After(d) => text_of(c).is_some_and(|t| t.as_ref() > d.as_str()),
             Test::DateBetween(a, b) => {
                 let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
                 // A date-time on the last day still counts: compare its date part.
-                text_of(c).is_some_and(|t| t.as_str() >= lo.as_str() && t.get(..hi.len()).unwrap_or(t.as_str()) <= hi.as_str())
+                text_of(c).is_some_and(|t| t.as_ref() >= lo.as_str() && t.get(..hi.len()).unwrap_or(t.as_ref()) <= hi.as_str())
             }
             Test::AnyOf(vs) => text_of(c).is_some_and(|t| vs.iter().any(|v| t.eq_ignore_ascii_case(v.trim()))),
         }
@@ -199,6 +200,28 @@ mod tests {
         assert!(d.matches(Cell::Text("2024-01-31T18:00")));
         assert!(!d.matches(Cell::Text("2024-02-01")));
         assert!(Test::Above(5.0).matches(Cell::Text("6.5")));
+    }
+
+    #[test]
+    fn borrowed_text_preserves_trimming_and_case_rules() {
+        for s in ["2011-06-01", "2020-02-29T00:00", "I", "İ", "École", "東京", "0", "ß"] {
+            for padding in ["", " ", "\t", "\u{3000}"] {
+                let padded = format!("{padding}{s}{padding}");
+                for needle in ["", "0", "i", "é", "京", "2020", "2020-02-29", s] {
+                    let c = Cell::Text(&padded);
+                    let n = needle.to_lowercase();
+                    let lowered = s.to_lowercase();
+                    assert_eq!(Test::Is(needle.into()).matches(c), s.eq_ignore_ascii_case(needle));
+                    assert_eq!(Test::IsNot(needle.into()).matches(c), !s.eq_ignore_ascii_case(needle));
+                    assert_eq!(Test::AnyOf(vec![needle.into()]).matches(c), s.eq_ignore_ascii_case(needle));
+                    assert_eq!(Test::Contains(needle.into()).matches(c), lowered.contains(&n));
+                    assert_eq!(Test::StartsWith(needle.into()).matches(c), lowered.starts_with(&n));
+                    assert_eq!(Test::EndsWith(needle.into()).matches(c), lowered.ends_with(&n));
+                    assert_eq!(Test::Before(needle.into()).matches(c), s < needle);
+                    assert_eq!(Test::After(needle.into()).matches(c), s > needle);
+                }
+            }
+        }
     }
 
     #[test]

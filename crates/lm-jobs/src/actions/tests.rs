@@ -618,3 +618,31 @@ fn match_table_matches_pandas_with_named_columns() {
     .unwrap();
     assert!(r.card.notices.iter().any(|n| n.contains("counts are summed")), "{:?}", r.card.notices);
 }
+
+// 4991c75. Cover three significant digits down to the card's 12-decimal ceiling.
+#[test]
+fn history_small_rates_round_trip_at_three_significant_digits() {
+    for exponent in 3..=12 {
+        for digits in 100..=999 {
+            for sign in [-1, 1] {
+                let v = f64::from(sign * digits) / 10f64.powi(exponent);
+                assert_eq!(number(v).parse::<f64>(), Ok(v), "value {v}");
+            }
+        }
+    }
+}
+
+// d3782d7. Merged and per-object buffers must describe the same scope.
+#[test]
+fn history_buffer_captions_preserve_distance_and_name() {
+    for place in ["Tokyo", "浦东", "West (district)", "A (west) village"] {
+        assert_eq!(area_phrase(place), format!("in {place}"));
+        for n in [1, 25, 100, 500] {
+            for unit in ["m", "km", "mi"] {
+                let expected = format!("within {n} {unit} of {place}");
+                assert_eq!(area_phrase(&format!("Within {n} {unit} of {place}")), expected);
+                assert_eq!(area_phrase(&format!("{place} (within {n} {unit})")), expected);
+            }
+        }
+    }
+}

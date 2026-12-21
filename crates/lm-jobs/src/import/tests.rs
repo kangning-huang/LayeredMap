@@ -815,10 +815,7 @@ fn an_unreadable_shape_is_listed_not_dropped() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Second review (N1): applying raster choices again never shifts the numbers again. Kelvin on,
-/// off and on again gives the same °C range; a NoData change in between doesn't double it.
-#[test]
-fn kelvin_choices_are_idempotent() {
+fn temperature_layer() -> (ImportedLayer, lm_core::model::Choice, lm_core::model::Choice) {
     let mut l = open("R6/scaled.tif").unwrap().remove(0);
     let kelvin = lm_core::model::Choice::new("kelvin", "Kelvin, shown in °C");
     let stored = lm_core::model::Choice::new("as_stored", "The values as stored");
@@ -833,6 +830,35 @@ fn kelvin_choices_are_idempotent() {
         line: String::new(),
         confirmed_by_user: false,
     });
+    (l, kelvin, stored)
+}
+
+// d135fef. All six-step histories ending in the same choice give the same values.
+#[test]
+fn history_kelvin_switches_use_file_offsets() {
+    let (original, on, off) = temperature_layer();
+    let band = &original.profile.bands[0];
+    for mask in 0..64 {
+        let mut layer = original.clone();
+        for step in 0..6 {
+            let celsius = mask & (1 << step) != 0;
+            layer =
+                rechoose_raster(&layer, AssumptionKind::RasterKelvin, &lm_core::model::Subject::Band(1), if celsius { &on } else { &off })
+                    .unwrap();
+            let shown = &layer.profile.bands[0];
+            let delta = if celsius { 273.15 } else { 0.0 };
+            for (actual, stored) in [(shown.min, band.min), (shown.max, band.max)] {
+                assert!((actual.unwrap() - (stored.unwrap() - delta)).abs() < 1e-6, "mask={mask} step={step}");
+            }
+        }
+    }
+}
+
+/// Second review (N1): applying raster choices again never shifts the numbers again. Kelvin on,
+/// off and on again gives the same °C range; a NoData change in between doesn't double it.
+#[test]
+fn kelvin_choices_are_idempotent() {
+    let (l, kelvin, stored) = temperature_layer();
     let s = lm_core::model::Subject::Band(1);
     let on = rechoose_raster(&l, AssumptionKind::RasterKelvin, &s, &kelvin).unwrap();
     let off = rechoose_raster(&on, AssumptionKind::RasterKelvin, &s, &stored).unwrap();
@@ -1012,6 +1038,188 @@ fn import_a_real_csv() {
                 }
             }
             Err(e) => println!("LMCHECK {path}\tERROR {e:?}\t{:.1}s", t.elapsed().as_secs_f64()),
+        }
+    }
+}
+
+// 2fc2b2b. Move the ragged row and vary its surplus. Every cell stays on its own row.
+#[test]
+fn history_widest_csv_row_sets_the_schema() {
+    for width in 1..=8 {
+        let extra = (1..=width).map(|i| format!(",value{i}")).collect::<String>();
+        for pos in 0..3 {
+            let mut csv = "name,lon,lat\n".to_owned();
+            for r in 0..3 {
+                csv.push_str(&format!("site{r},120,30{}\n", if r == pos { &extra } else { "" }));
+            }
+            let l = import_text("surplus.csv", &csv);
+            for i in 1..=width {
+                let cells = column(&l, &format!("column {}", 3 + i));
+                assert_eq!(cells.len(), 3);
+                for (r, v) in cells.iter().enumerate() {
+                    use rustgis_engine::data::Value;
+                    assert_eq!(*v, if r == pos { Value::Text(format!("value{i}")) } else { Value::Null });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn history_intrinsic_ids_fill_missing_properties_only() {
+    use rustgis_engine::data::Value;
+    for n in 1..=12 {
+        let features: Vec<_> = (0..n).map(|i| serde_json::json!({
+            "type":"Feature", "id": format!("feature{i}"), "geometry":{"type":"Point","coordinates":[1,2]},
+            "properties": match i%3 {0 => serde_json::Value::Null,1 => serde_json::json!({"n":i}), _ => serde_json::json!({"id":"local"})}
+        })).collect();
+        let json = serde_json::json!({"type":"FeatureCollection","features":features});
+        let l = import_text("identity.geojson", &json.to_string());
+        let expected: Vec<_> = (0..n).map(|i| Value::Text(if i % 3 == 2 { "local".into() } else { format!("feature{i}") })).collect();
+        assert_eq!(column(&l, "id"), expected);
+    }
+}
+
+#[test]
+fn history_located_count_excludes_unplaced_rows() {
+    for n in 1..=12 {
+        let csv = format!("name,lon,lat\n{}{}", "A,120,30\n".repeat(20), "B,120,\n".repeat(n));
+        let l = import_text("unplaced.csv", &csv);
+        assert_eq!(l.profile.kind, LayerKind::Points);
+        assert_eq!((l.profile.count, l.profile.exclusions.len()), (20, n));
+        assert_eq!(column(&l, "name").len(), 20 + n);
+    }
+}
+
+// 895bcce. Only repeated origins are placeholders. Zero in just one axis is valid.
+#[test]
+fn history_repeated_origin_exclusions_preserve_rows() {
+    for n in 0..=12 {
+        let csv = format!("name,lon,lat\nA,0,12\n{}B,1,0\n", "O,0,0\n".repeat(n));
+        let l = import_text("origins.csv", &csv);
+        let rows: Vec<_> = l.profile.exclusions.iter().map(|e| e.row).collect();
+        assert_eq!(rows, if n < 2 { vec![] } else { (2..=n as u64 + 1).collect() });
+        assert_eq!(l.profile.count + rows.len() as u64, n as u64 + 2);
+        assert_eq!(column(&l, "name").len(), n + 2);
+    }
+}
+// 7245e36. Clear a user-entered unit after arbitrary edits of an unlabelled band.
+#[test]
+fn history_clearing_a_unit_forgets_the_previous_choice() {
+    use lm_core::model::Choice;
+    let layer = open("R6/scaled.tif").unwrap().remove(0);
+    let LayerData::Raster(r) = &layer.data else { panic!() };
+    let mut profile = layer.profile.clone();
+    profile.assumptions.clear();
+    profile.assumptions.push(lm_profile::raster_unit(None, 1).1.unwrap());
+    for name in ["m", "kg", "km²", "°C", "mm/year"] {
+        profile.assumptions[0].chosen = Choice::new(format!("unit:{name}"), name);
+        raster::apply_raster_choices(r, &mut profile, &[]).unwrap();
+        assert_eq!(profile.bands[0].unit.value.as_deref(), Some(name));
+        profile.assumptions[0].chosen = Choice::new("unknown", "Unknown");
+        raster::apply_raster_choices(r, &mut profile, &[]).unwrap();
+        assert_eq!(profile.bands[0].unit.value, None);
+    }
+}
+
+// dfebcdf. Within geographic bounds GeoJSON's CRS is known from the format.
+#[test]
+fn history_geojson_locations_need_no_gps_guess() {
+    for x in (-170..=170).step_by(34) {
+        for y in [-70, 0, 70] {
+            let point = serde_json::json!({"type":"Point","coordinates":[x,y]});
+            let l = import_text("position.geojson", &point.to_string());
+            assert_eq!(l.profile.crs.value, lm_core::model::Crs::Wgs84);
+            assert!(!has(&l, AssumptionKind::NoCrsLonLat));
+        }
+    }
+}
+
+// 9e237e7. Vary the distance between the sniffed prefix and the first GBK byte.
+#[test]
+fn history_ascii_prefix_does_not_hide_late_gbk() {
+    let dir = std::env::temp_dir().join(format!("lm-late-gbk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("tail.csv");
+    for extra in [0, 1, 17, 4096, 65536] {
+        let csv = format!("name,lon,lat\n{},120,31\n人民广场,121,31\n", "a".repeat(65536 + extra));
+        let bytes = encoding_rs::GBK.encode(&csv).0;
+        std::fs::write(&p, &bytes).unwrap();
+        let l = import_path(&p, &Ctx::detached(Ticket::default())).unwrap().remove(0);
+        assert_eq!(column(&l, "name")[1], rustgis_engine::data::Value::Text("人民广场".into()));
+        assert_eq!(std::fs::read(&p).unwrap(), bytes.as_ref());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// 88620f7. Corrupt each shape in turn, using the .shx offsets. No DBF record may move.
+#[test]
+fn history_bad_shape_is_reported_at_its_own_row() {
+    let dir = std::env::temp_dir().join(format!("lm-shapes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for ext in ["shx", "dbf", "cpg"] {
+        std::fs::copy(fixtures().join(format!("V3/sites.{ext}")), dir.join(format!("sites.{ext}"))).unwrap();
+    }
+    let clean = open("V3/sites.shp").unwrap().remove(0);
+    let LayerData::Vector(good) = clean.data else { panic!() };
+    let index = std::fs::read(dir.join("sites.shx")).unwrap();
+    let bytes = std::fs::read(fixtures().join("V3/sites.shp")).unwrap();
+    let p = dir.join("sites.shp");
+    for i in 0..good.features.len() {
+        let offset = 100 + 8 * i;
+        let start = 2 * u32::from_be_bytes(index[offset..offset + 4].try_into().unwrap()) as usize + 8;
+        let mut corrupted = bytes.clone();
+        corrupted[start..start + 4].copy_from_slice(&99i32.to_le_bytes());
+        std::fs::write(&p, &corrupted).unwrap();
+        let layer = import_path(&p, &Ctx::detached(Ticket::default())).unwrap().remove(0);
+        let LayerData::Vector(bad) = layer.data else { panic!() };
+        assert!(layer.profile.exclusions.iter().any(|e| e.row == i as u64 + 1 && e.reason.contains("couldn't be read")), "row {}", i + 1);
+        assert_eq!(bad.features.len(), good.features.len());
+        for (j, (a, b)) in good.features.iter().zip(&bad.features).enumerate() {
+            assert_eq!(a.attrs, b.attrs);
+            if i == j {
+                assert!(b.geometry.is_none());
+            } else {
+                assert_eq!(a.geometry, b.geometry);
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// PR 80 (055f8f5). A single sample has the same layout in either planar configuration.
+// The text before the projection in the citation has no geographic meaning.
+#[test]
+fn history_single_band_layout_and_citation_preserve_the_map() {
+    for name in ["raster_uint32_229kb.tif", "raster_float32_315kb.tif", "raster_uint32_774kb.tif"] {
+        let original = std::fs::read(fixtures().join("S1").join(name)).unwrap();
+        let path = PathBuf::from("history").join(name);
+        let mut reference = None;
+        for layout in [1, 2] {
+            for prefix in ["ESRI PE String = ", "Projection: ", ""] {
+                let mut bytes = original.clone();
+                // The S1 files are little-endian classic TIFFs. Change only the inline SHORT
+                // value of PlanarConfiguration (284) and the fixed-width citation prefix.
+                let tag = [28, 1, 3, 0, 1, 0, 0, 0, 2, 0, 0, 0];
+                let pos = bytes.windows(tag.len()).position(|w| w == tag).unwrap();
+                bytes[pos + 8] = layout;
+                let label = b"ESRI PE String = ";
+                let start = bytes.windows(label.len()).position(|w| w == label).unwrap();
+                bytes[start..start + label.len()].fill(b' ');
+                bytes[start..start + prefix.len()].copy_from_slice(prefix.as_bytes());
+                crate::vfs::put(&path, bytes);
+                let result = import_path(&path, &Ctx::detached(Ticket::default()));
+                crate::vfs::remove(&path);
+                let mut layers = result.unwrap();
+                assert_eq!(layers.len(), 1);
+                let layer = layers.remove(0);
+                let e = layer.profile.extent_wgs84.unwrap();
+                assert!(e.min_x < -73.58 && e.max_x > -74.35 && e.min_y < 41.00 && e.max_y > 40.42);
+                assert_eq!(layer.profile.bands.len(), 1);
+                let band = &layer.profile.bands[0];
+                let observed = (e, band.min, band.max, band.nodata.value, layer.profile.count);
+                assert_eq!(observed, *reference.get_or_insert(observed), "{name}, {layout}, {prefix}");
+            }
         }
     }
 }

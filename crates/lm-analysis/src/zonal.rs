@@ -354,23 +354,35 @@ pub fn sample_points(src: &mut dyn RasterSource, points: &[Coord], ctl: &Control
 
 /// The authalic function and constants of WGS 84.
 #[derive(Clone, Copy, Debug)]
-struct Authalic {
+pub(crate) struct Authalic {
     e: f64,
     e2: f64,
     half_b2: f64,
 }
 
 impl Authalic {
-    fn wgs84() -> Authalic {
+    pub(crate) fn wgs84() -> Authalic {
         let e2 = WGS84_F * (2.0 - WGS84_F);
         let b = WGS84_A * (1.0 - WGS84_F);
         Authalic { e: e2.sqrt(), e2, half_b2: 0.5 * b * b }
     }
 
     /// `q(φ)` for latitude in degrees (clamped to ±90°).
-    fn q(&self, lat_deg: f64) -> f64 {
+    pub(crate) fn q(&self, lat_deg: f64) -> f64 {
         let s = lat_deg.clamp(-90.0, 90.0).to_radians().sin();
         s / (1.0 - self.e2 * s * s) + (self.e * s).atanh() / self.e
+    }
+
+    /// Shoelace area in m² for four ordered (longitude in radians, q) corners.
+    /// A failed corner conversion (NaN) contributes no weight in either analysis.
+    pub(crate) fn cell_area(&self, p: [(f64, f64); 4]) -> f64 {
+        let mut s2 = 0.0;
+        for i in 0..4 {
+            let (a, b) = (p[i], p[(i + 1) % 4]);
+            s2 += a.0 * b.1 - b.0 * a.1;
+        }
+        let area = self.half_b2 * 0.5 * s2.abs();
+        if area.is_finite() { area } else { 0.0 }
     }
 }
 
@@ -781,13 +793,7 @@ fn cell_areas(ctx: &Context, c0: u32, r0: i64, w: usize, nr: usize, scratch: &mu
                 scratch.corners[(r + 1) * cw + c + 1],
                 scratch.corners[(r + 1) * cw + c],
             ];
-            let mut s2 = 0.0;
-            for i in 0..4 {
-                let (a, b) = (p[i], p[(i + 1) % 4]);
-                s2 += a.0 * b.1 - b.0 * a.1;
-            }
-            let area = ctx.au.half_b2 * 0.5 * s2.abs();
-            scratch.areas.push(if area.is_finite() { area } else { 0.0 });
+            scratch.areas.push(ctx.au.cell_area(p));
         }
     }
 }

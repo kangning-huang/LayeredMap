@@ -290,6 +290,22 @@ mod tests {
         assert_eq!(layer(&map).map(|l| l.1).as_deref(), Some("en"));
     }
 
+    // d6eb8b8. Extra copies of an archive attribution must not duplicate the map credit.
+    #[test]
+    fn history_credits_are_independent_of_tile_repetition() {
+        let map = initial_map(&Prefs { basemap: "light".into(), ..Prefs::default() }, false);
+        for n in 1..=12 {
+            for short in ["OpenStreetMap", "© OpenStreetMap", "(c) OpenStreetMap", "&copy; OpenStreetMap"] {
+                let mut drawn = vec![short.to_string(); n];
+                drawn.insert(n / 2, "© OpenStreetMap contributors".into());
+                let line = credits_line(&map, 4.0, &drawn);
+                assert_eq!(line.matches("OpenStreetMap").count(), 1, "{line}");
+                assert!(line.contains("contributors"));
+                assert_eq!(line.matches("Natural Earth").count(), 1);
+            }
+        }
+    }
+
     /// Credits list only the layers drawn at the zoom, each once: Blue Marble and OpenStreetMap
     /// (the labels) at world zoom; only OpenStreetMap past zoom 9.5, where the close-up map
     /// replaces the imagery and its labels.

@@ -98,6 +98,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_short_selection_sequence_stays_in_one_layer_and_escapes() {
+        // All six-event sequences of toggles (two rows per layer), layer removal and Escape.
+        for mut code in 0..6u32.pow(6) {
+            let mut s = SelectionContext::default();
+            for _ in 0..6 {
+                match code % 6 {
+                    4 => {
+                        s.step_back();
+                    }
+                    5 => s.retain_layers(|id| id != LayerId(1)),
+                    n => s.toggle(FeatureRef { layer: LayerId(1 + u64::from(n / 2)), row: (n % 2) as usize }),
+                }
+                code /= 6;
+                assert!(s.features.iter().all(|f| Some(f.layer) == s.active_layer));
+                assert!(s.features.len() <= 2);
+                assert!(s.features.windows(2).all(|pair| pair[0] != pair[1]));
+            }
+            s.step_back();
+            s.step_back();
+            assert!(s.is_empty() && !s.step_back());
+        }
+    }
+
+    #[test]
     fn shift_click_toggles_within_a_layer() {
         let a = LayerId(1);
         let mut s = SelectionContext::object(FeatureRef { layer: a, row: 3 });

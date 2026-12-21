@@ -71,6 +71,8 @@ pub struct Hit<'a> {
 /// Precomputed search keys for one place.
 #[derive(Debug, Clone)]
 struct Keys {
+    // Union over both spellings. A collision can only admit extra candidates.
+    letters: u64,
     name: Vec<char>,
     /// The Chinese name in simplified characters (empty when there is none).
     zh: String,
@@ -117,9 +119,12 @@ impl PlaceIndex {
             .iter()
             .map(|p| {
                 let name: Vec<char> = fold(&p.name).chars().collect();
-                let ascii: Vec<char> = fold(&p.ascii).chars().collect();
+                let ascii = (p.name != p.ascii && !p.ascii.is_empty())
+                    .then(|| fold(&p.ascii).chars().collect::<Vec<_>>())
+                    .filter(|a| !a.is_empty() && *a != name);
+                let letters = letter_mask(&name) | letter_mask(ascii.as_deref().unwrap_or_default());
                 let zh = crate::zh_fold::to_simplified(&p.zh);
-                Keys { ascii: (ascii != name && !ascii.is_empty()).then_some(ascii), name, zh }
+                Keys { letters, ascii, name, zh }
             })
             .collect();
         Ok(PlaceIndex { places, keys, skipped })
@@ -159,6 +164,7 @@ impl PlaceIndex {
         };
         let has_han = raw.chars().any(is_han);
         let raw = if has_han { crate::zh_fold::to_simplified(&raw) } else { raw };
+        let letters = letter_mask(&q);
         let mut buf = vec![0u8; 3 * (q.len() + 1)];
         let mut hits: Vec<(MatchKind, usize)> = Vec::new();
         for (i, keys) in self.keys.iter().enumerate() {
@@ -166,7 +172,9 @@ impl PlaceIndex {
             if has_han && !keys.zh.is_empty() {
                 best = match_zh(&keys.zh, &raw);
             }
-            if best != Some(MatchKind::Exact) {
+            // A missing distinct query letter costs at least one insertion or substitution.
+            // This applies even to a later word. Chinese matches are independent of this test.
+            if best != Some(MatchKind::Exact) && (letters & !keys.letters).count_ones() <= u32::from(max_edits) {
                 for key in std::iter::once(&keys.name).chain(keys.ascii.as_ref()) {
                     if let Some(k) = match_latin(key, &q, max_edits, &mut buf) {
                         best = Some(best.map_or(k, |b: MatchKind| b.min(k)));
@@ -233,6 +241,10 @@ fn match_zh(zh: &str, query: &str) -> Option<MatchKind> {
     }
 }
 
+fn letter_mask(chars: &[char]) -> u64 {
+    chars.iter().fold(0, |mask, &c| mask | 1 << (u32::from(c) % 64))
+}
+
 fn match_latin(key: &[char], q: &[char], max_edits: u8, buf: &mut [u8]) -> Option<MatchKind> {
     if key.starts_with(q) {
         return Some(if key.len() == q.len() { MatchKind::Exact } else { MatchKind::Prefix });
@@ -256,19 +268,13 @@ fn match_latin(key: &[char], q: &[char], max_edits: u8, buf: &mut [u8]) -> Optio
 fn prefix_distance(q: &[char], key: &[char], max: u8, buf: &mut [u8]) -> Option<u8> {
     let n = q.len();
     let w = n + 1;
-    if buf.len() < 3 * w {
+    if key.len() < n.saturating_sub(1) || buf.len() < 3 * w {
         return None;
     }
     for (i, cell) in buf[..w].iter_mut().enumerate() {
         *cell = u8::try_from(i).unwrap_or(u8::MAX);
     }
     let last = key.len().min(n + 1);
-    // Cheap rejection: every distinct query letter missing from the compared prefix costs at least
-    // one edit. Letters are hashed into 64 bits; a collision only weakens the filter.
-    let mask = |cs: &[char]| cs.iter().fold(0u64, |m, &c| m | 1 << (u32::from(c) % 64));
-    if (mask(q) & !mask(&key[..last])).count_ones() > u32::from(max) {
-        return None;
-    }
     let mut best: Option<u8> = None;
     for j in 1..=last {
         let kc = key[j - 1];
@@ -564,6 +570,34 @@ not-a-number\tBad\tBad\t\tR\tC\tXX\t1\t2\t3\tPPL
         assert!(z > 12.5 && z <= 13.0, "{z}");
         assert_eq!(zoom_for_population(0), 13.0);
         assert!(zoom_for_population(2_000_000) < zoom_for_population(200_000));
+    }
+
+    // Disable only the prefilter in the oracle. Compare complete ranked hit lists, including
+    // the alternate spelling, later words, deliberate bit collisions ('a' and '!') and edits.
+    #[test]
+    fn letter_mask_preserves_ranked_matches() {
+        let mut tsv = String::new();
+        for i in 0..256 {
+            let key: String = (0..8).map(|j| if i & (1 << j) == 0 { 'a' } else { 'b' }).collect();
+            tsv.push_str(&format!("{i}\t{key} york\t!{key}\t紐約\tR\tC\tXX\t1\t2\t{}\tPPL\n", i % 5));
+        }
+        let index = PlaceIndex::parse(&tsv).unwrap();
+        let mut oracle = index.clone();
+        for key in &mut oracle.keys {
+            key.letters = u64::MAX;
+        }
+        let check = |q: &str, limit| assert_eq!(index.search(q, limit), oracle.search(q, limit), "{q} limit {limit}");
+        for p in index.places().iter().step_by(7) {
+            for n in 1..=8 {
+                let q = &p.name[..n];
+                check(q, 256);
+                check(&format!("!{q}"), 8);
+                check(&format!("cx{q}"), 8);
+            }
+        }
+        for q in ["", "约", "纽约", "紐約", "york", "a york", "xyza", &"a".repeat(65)] {
+            check(q, 256);
+        }
     }
 
     #[test]

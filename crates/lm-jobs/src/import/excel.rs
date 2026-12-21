@@ -155,3 +155,31 @@ pub fn choose_sheet(layer: &ImportedLayer, choice: &Choice) -> Result<ImportedLa
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 9e237e7. Repeated headings must still identify each spreadsheet column by name.
+    #[test]
+    fn history_sheet_headers_address_each_column_once() {
+        for base in ["amount", "地区", "item 2"] {
+            for width in 2..=16 {
+                let row: Vec<_> = (1..=width).map(|i| format!("value{i}")).collect();
+                let grid = sheets::Grid {
+                    names: vec!["table".into()],
+                    pick: "table".into(),
+                    headers: vec![base.into(); width],
+                    rows: vec![row.clone()],
+                };
+                let layer = open_sheet(Path::new("test.xlsx"), grid, None).unwrap();
+                let raw = layer.raw.unwrap();
+                assert_eq!(raw.rows, [row]);
+                let mut expected = vec![base.to_owned()];
+                expected.extend((2..=width).map(|i| format!("{base} {i}")));
+                assert_eq!(raw.headers, expected);
+                assert_eq!(layer.profile.fields.iter().map(|f| &f.name).collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
+            }
+        }
+    }
+}
