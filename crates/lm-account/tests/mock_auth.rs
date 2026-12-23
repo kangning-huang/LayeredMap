@@ -54,6 +54,12 @@ fn route(m: &mut Mock, method: &str, path: &str, headers: &HashMap<String, Strin
     }
     let bearer = headers.get("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
     match (method, path.split('?').next().unwrap_or("")) {
+        ("POST", "/auth/v1/token") if path.ends_with("grant_type=id_token") => {
+            if j["provider"] != "apple" || j["id_token"] != "apple-id-token" || j["nonce"] != "raw-nonce" {
+                return (400, r#"{"error":"invalid_grant","error_description":"Bad ID token"}"#.into());
+            }
+            (200, tokens(m))
+        }
         ("POST", "/auth/v1/token") if path.ends_with("grant_type=pkce") => {
             let verifier = j["code_verifier"].as_str().unwrap_or("");
             if j["auth_code"] != "code-123" || lm_account::pkce::challenge_s256(verifier) != m.challenge {
@@ -565,6 +571,28 @@ fn a_rejected_code_reads_plainly_and_too_many_attempts_say_so() {
     lm_net::set_offline(false);
     assert_eq!(r, Err(AccountError::Offline));
     assert_eq!(requests(&mock), before);
+}
+
+/// Native Sign in with Apple: the identity token is exchanged without a loopback redirect.
+#[test]
+fn native_apple_sign_in_exchanges_the_identity_token() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    lm_net::set_offline(false);
+    let mock = Arc::new(Mutex::new(Mock { expires_in: 3600, ..Default::default() }));
+    let base = start(mock.clone());
+    let store = Arc::new(MemoryStore::default());
+    let account = Account::new(config(&base), Arc::new(lm_account::http::GatedHttp), store.clone());
+    let user = account.sign_in_with_apple(Region::International, "apple-id-token", "raw-nonce").unwrap();
+    assert_eq!(user.email.as_deref(), Some("kim@example.com"));
+    assert!(store.load().unwrap().is_some());
+    let m = mock.lock().unwrap();
+    let req = m.seen.iter().find(|(_, p, ..)| p.contains("grant_type=id_token")).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&req.3).unwrap();
+    assert_eq!(body["provider"], "apple");
+    assert_eq!(body["id_token"], "apple-id-token");
+    assert_eq!(body["nonce"], "raw-nonce");
+    drop(m);
+    assert_eq!(account.sign_in_with_apple(Region::International, "wrong", "raw-nonce"), Err(AccountError::Denied("Bad ID token".into())));
 }
 
 /// "Send a new email": the newer sign-in replaces the older one, whose wait stops.

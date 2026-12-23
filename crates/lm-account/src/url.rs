@@ -77,6 +77,11 @@ pub fn password_token_url(auth_url: &str) -> String {
     format!("{auth_url}/auth/v1/token?grant_type=password")
 }
 
+/// Supabase's native Sign in with Apple grant: the identity token from AuthenticationServices.
+pub fn id_token_url(auth_url: &str) -> String {
+    format!("{auth_url}/auth/v1/token?grant_type=id_token")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +118,13 @@ mod tests {
             format!("https://abc.supabase.co/auth/v1/otp?redirect_to={}", encode(&redirect))
         );
         assert_eq!(password_token_url("https://abc.supabase.co"), "https://abc.supabase.co/auth/v1/token?grant_type=password");
+        assert_eq!(id_token_url("https://abc.supabase.co"), "https://abc.supabase.co/auth/v1/token?grant_type=id_token");
+    }
+
+    #[test]
+    fn apple_nonce_hash_is_sha256_hex() {
+        // Apple's request nonce is SHA-256 of the raw nonce, hex-encoded; Supabase gets the raw one.
+        assert_eq!(crate::browser::apple_nonce_hash("nimblemap-nonce"), "c8c8051418242f60041e12169e2fb82ffd5967d4d2c48530de3e05338b6a0387");
     }
 
     #[test]

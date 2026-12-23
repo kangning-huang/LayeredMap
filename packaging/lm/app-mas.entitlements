@@ -12,5 +12,10 @@
   <key>com.apple.security.network.server</key><true/>
   <!-- Ask box microphone (packaging/lm/dictate.swift). -->
   <key>com.apple.security.device.audio-input</key><true/>
+  <!-- Native Sign in with Apple (AuthenticationServices); the Mac App Store profile must include it. -->
+  <key>com.apple.developer.applesignin</key>
+  <array>
+    <string>Default</string>
+  </array>
 </dict>
 </plist>
