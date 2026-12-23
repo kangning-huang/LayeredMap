@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "layeredmap"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "block2 0.5.1",
  "eframe",
@@ -2777,7 +2777,7 @@ checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 
 [[package]]
 name = "lm-account"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64",
  "getrandom 0.3.4",
@@ -2797,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "lm-actions"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "lm-core",
  "lm-profile",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "lm-analysis"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "geo",
  "geographiclib-rs",
@@ -2826,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "lm-ask"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "lm-core",
  "lm-jobs",
@@ -2843,21 +2843,21 @@ dependencies = [
 
 [[package]]
 name = "lm-capability-audit"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "rustgis-data",
 ]
 
 [[package]]
 name = "lm-core"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "lm-doc"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "lm-core",
  "rustgis-data",
@@ -2870,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "lm-ios-alt-b-decode-ffi"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "rustgis-data",
  "serde_json",
@@ -2878,7 +2878,7 @@ dependencies = [
 
 [[package]]
 name = "lm-ios-alt-c-decode-ffi"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "image",
  "rustgis-data",
@@ -2887,7 +2887,7 @@ dependencies = [
 
 [[package]]
 name = "lm-ios-alt-d-decode-ffi"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "image",
  "lm-profile",
@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "lm-ios-decode-ffi"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "rustgis-data",
  "serde_json",
@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "lm-jobs"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "csv",
  "encoding_rs",
@@ -2932,7 +2932,7 @@ dependencies = [
 
 [[package]]
 name = "lm-mapview"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "ab_glyph",
  "egui",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "lm-net"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "log",
  "ureq",
@@ -2964,7 +2964,7 @@ dependencies = [
 
 [[package]]
 name = "lm-profile"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "encoding_rs",
  "lm-core",
@@ -2976,7 +2976,7 @@ dependencies = [
 
 [[package]]
 name = "lm-render-spike"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -2992,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "lm-ui"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64",
  "block2 0.6.2",
@@ -3297,7 +3297,7 @@ dependencies = [
 
 [[package]]
 name = "nimblemap-web"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "eframe",
  "egui",
@@ -4536,7 +4536,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "eframe",
  "egui",
@@ -4550,7 +4550,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-analysis"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "geo",
  "log",
@@ -4562,7 +4562,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-assistant"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64",
  "log",
@@ -4573,7 +4573,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-cli"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "rustgis-assistant",
  "rustgis-engine",
@@ -4582,7 +4582,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-data"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -4614,7 +4614,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-engine"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64",
  "iana-time-zone",
@@ -4636,7 +4636,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-geolibre"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "flate2",
  "log",
@@ -4652,14 +4652,14 @@ dependencies = [
 
 [[package]]
 name = "rustgis-geom"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rustgis-map"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64",
  "crs-definitions",
@@ -4674,7 +4674,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-plugins"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64",
  "log",
@@ -4692,7 +4692,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-python"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "pyo3",
  "pyo3-build-config",
@@ -4702,7 +4702,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-render"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "ab_glyph",
  "base64",
@@ -4720,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-tiles"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "image",
  "log",
@@ -4737,7 +4737,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-ui-egui"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64",
  "egui",
@@ -4757,7 +4757,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-web"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "eframe",
  "egui",
@@ -6802,7 +6802,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64",
  "miniz_oxide 0.9.1",

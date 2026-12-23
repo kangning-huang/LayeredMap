@@ -1,21 +1,21 @@
 {
   "download": {
-    "free": "https://github.com/kangning-huang/NimbleMap/releases/download/v0.7.5/NimbleMap-macos-arm64.dmg",
-    "gitcode": "https://gitcode.com/KN-Huang/NimbleMap/releases/download/v0.7.5/NimbleMap-macos-arm64.dmg",
-    "pro": "https://github.com/kangning-huang/NimbleMap/releases/download/v0.7.5/NimbleMap-macos-arm64.dmg"
+    "free": "https://github.com/kangning-huang/NimbleMap/releases/download/v0.7.6/NimbleMap-macos-arm64.dmg",
+    "gitcode": "https://gitcode.com/KN-Huang/NimbleMap/releases/download/v0.7.6/NimbleMap-macos-arm64.dmg",
+    "pro": "https://github.com/kangning-huang/NimbleMap/releases/download/v0.7.6/NimbleMap-macos-arm64.dmg"
   },
   "format": 1,
   "minimum_macos": "13.0",
   "notes": {
-    "en": "Ask can total what lies inside a place (the area of the walled cities in Shandong, in km²) and look across time in a NetCDF file (the hottest heatwave day in Shanghai).",
-    "zh": "提问框可以统计一个地方范围内的数量和总面积（平方公里），也能在 NetCDF 文件中逐日比较，例如上海热浪最强的一天。"
+    "en": "Faster place search, filters and field profiling; fixes grouped legend colors, Esri PE GeoTIFFs, Don't Save on quit, and native Sign in with Apple.",
+    "zh": "加快地点搜索、筛选与字段分析速度；修复分组图例颜色、Esri PE GeoTIFF 打开、退出时“不保存”及原生 Apple 登录。"
   },
   "page": "https://nimblemap.com/download.html",
-  "released": "2026-10-28",
+  "released": "2026-12-23",
   "sha256": {
-    "free": "7fbbdf2100bc32205fa0e132ad0fe19c54fab8db0a7e5e3240c4e8adeed29fc1",
-    "pro": "7fbbdf2100bc32205fa0e132ad0fe19c54fab8db0a7e5e3240c4e8adeed29fc1"
+    "free": "f6d7be0bba42321b83993ba80b8a630caf3522647e697a429a666175070db113",
+    "pro": "f6d7be0bba42321b83993ba80b8a630caf3522647e697a429a666175070db113"
   },
-  "signature": "JTfjUGGsWHgUy66Xak+oHgClMJorB6x85nXsaNDdi+/8tTOotDlR0eis5d27d9o6fGiaCkLcgI/z/WnCd6OrAQ==",
-  "version": "0.7.5"
+  "signature": "n1aaMuX4id/dueifFQ8ZsW4duP+uaDRBDzOEp/0z5UO16iX8LrTTgh80A20UsK5W/8fMpJyBcJAmE6bMZ+q0Bg==",
+  "version": "0.7.6"
 }
