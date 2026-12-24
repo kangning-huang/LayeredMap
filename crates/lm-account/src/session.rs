@@ -35,12 +35,42 @@ impl User {
 /// "Signed in with Apple" (English; the interface translates it where it draws it).
 pub const SIGNED_IN_WITH: &str = lm_core::tn!("Signed in with {provider}");
 
+/// How this user signed in: the identity with the latest `last_sign_in_at`, else
+/// `app_metadata.provider` (the oldest identity), else email.
+fn provider_from_user(u: &Json) -> String {
+    if let Some(p) = latest_identity_provider(u) {
+        return p;
+    }
+    u["app_metadata"].get("provider").and_then(Json::as_str).filter(|s| !s.is_empty()).unwrap_or("email").to_string()
+}
+
+fn latest_identity_provider(u: &Json) -> Option<String> {
+    let ids = u.get("identities")?.as_array()?;
+    let mut best: Option<(&str, &str)> = None;
+    let mut timed = false;
+    for id in ids {
+        let Some(provider) = id.get("provider").and_then(Json::as_str).filter(|s| !s.is_empty()) else { continue };
+        let at = id.get("last_sign_in_at").and_then(Json::as_str).unwrap_or("");
+        if !at.is_empty() {
+            timed = true;
+        }
+        match best {
+            None => best = Some((at, provider)),
+            Some((best_at, _)) if at > best_at => best = Some((at, provider)),
+            _ => {}
+        }
+    }
+    if timed { best.map(|(_, p)| p.to_string()) } else { None }
+}
+
 /// "Apple", "Google", "X", "email" for a provider id: English catalog keys, translated where
 /// they are drawn (`tl!`).
 pub fn provider_label(id: &str) -> &str {
     match id {
         "apple" => lm_core::tn!("Apple"),
         "google" => lm_core::tn!("Google"),
+        "github" => lm_core::tn!("GitHub"),
+        "linkedin" | "linkedin_oidc" => lm_core::tn!("LinkedIn"),
         "x" | "twitter" => lm_core::tn!("X"),
         "email" => lm_core::tn!("email"),
         "phone" => lm_core::tn!("a phone number"),
@@ -95,15 +125,9 @@ impl Session {
             .min(now + 86_400);
         let u = &j["user"];
         let id = u.get("id").and_then(Json::as_str).filter(|s| !s.is_empty()).ok_or("the answer names no user")?;
-        let provider = u["app_metadata"].get("provider").and_then(Json::as_str).unwrap_or("email");
+        let provider = provider_from_user(u);
         let email = u.get("email").and_then(Json::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-        Ok(Session {
-            user: User { id: id.into(), provider: provider.into(), email },
-            region,
-            access: Some((access, expires)),
-            refresh,
-            entitlement: None,
-        })
+        Ok(Session { user: User { id: id.into(), provider, email }, region, access: Some((access, expires)), refresh, entitlement: None })
     }
 
     /// The record kept in the credential store: region, refresh token, user, and the last known
@@ -121,6 +145,14 @@ impl Session {
             j["entitlement"] = e.to_json();
         }
         j.to_string().bytes().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Records how this session signed in. Used after a token answer, because
+    /// `app_metadata.provider` is the oldest linked identity, not the method just used.
+    pub fn set_provider(&mut self, provider: &str) {
+        if !provider.is_empty() {
+            self.user.provider = provider.to_string();
+        }
     }
 
     /// A stored record back (no access token: the first use refreshes).
@@ -231,5 +263,84 @@ mod tests {
         assert_eq!(u.display(), "Signed in with X");
         let u = User { id: "u".into(), provider: "apple".into(), email: Some(String::new()) };
         assert_eq!(u.display(), "Signed in with Apple");
+    }
+
+    fn linked(provider_meta: &str, identities: &str) -> String {
+        format!(
+            r#"{{"access_token":"eyJ.a.b","expires_in":3600,"refresh_token":"r3fr3sh",
+                "user":{{"id":"u1","email":"kim@example.com",
+                "app_metadata":{{"provider":"{provider_meta}","providers":["twitter","apple","google"]}},
+                "identities":{identities}}}}}"#
+        )
+    }
+
+    #[test]
+    fn the_identity_that_just_signed_in_is_the_provider() {
+        // Supabase keeps the oldest identity in app_metadata.provider. A later Apple or Google
+        // sign-in must not keep showing X.
+        let apple = linked(
+            "twitter",
+            r#"[{"provider":"twitter","last_sign_in_at":"2025-01-01T00:00:00Z"},
+                {"provider":"apple","last_sign_in_at":"2026-12-24T08:00:00Z"}]"#,
+        );
+        let s = Session::from_token_response(&apple, Region::International, NOW).unwrap();
+        assert_eq!(s.user.provider, "apple");
+        assert_eq!(provider_label(&s.user.provider), "Apple");
+
+        let google = linked(
+            "twitter",
+            r#"[{"provider":"twitter","last_sign_in_at":"2025-01-01T00:00:00Z"},
+                {"provider":"google","last_sign_in_at":"2026-12-24T09:00:00Z"}]"#,
+        );
+        let s = Session::from_token_response(&google, Region::International, NOW).unwrap();
+        assert_eq!(s.user.provider, "google");
+        assert_eq!(provider_label(&s.user.provider), "Google");
+    }
+
+    #[test]
+    fn without_identities_the_metadata_provider_is_used() {
+        let s = Session::from_token_response(&answer(r#""expires_in":3600"#), Region::International, NOW).unwrap();
+        assert_eq!(s.user.provider, "google");
+        let missing = r#"{"access_token":"a","refresh_token":"r","expires_in":1,"user":{"id":"u"}}"#;
+        let s = Session::from_token_response(missing, Region::International, NOW).unwrap();
+        assert_eq!(s.user.provider, "email");
+    }
+
+    #[test]
+    fn the_stored_record_keeps_the_provider_that_signed_in() {
+        let body = linked(
+            "twitter",
+            r#"[{"provider":"twitter","last_sign_in_at":"2025-01-01T00:00:00Z"},
+                {"provider":"apple","last_sign_in_at":"2026-12-24T08:00:00Z"}]"#,
+        );
+        let s = Session::from_token_response(&body, Region::International, NOW).unwrap();
+        let back = Session::from_record(&s.to_record()).unwrap();
+        assert_eq!(back.user.provider, "apple");
+    }
+
+    #[test]
+    fn provider_labels_and_the_account_caption() {
+        assert_eq!(provider_label("apple"), "Apple");
+        assert_eq!(provider_label("google"), "Google");
+        assert_eq!(provider_label("github"), "GitHub");
+        assert_eq!(provider_label("x"), "X");
+        assert_eq!(provider_label("twitter"), "X");
+        assert_eq!(provider_label("email"), "email");
+        assert_eq!(provider_label("linkedin_oidc"), "LinkedIn");
+        assert_eq!(provider_label("linkedin"), "LinkedIn");
+        assert_eq!(
+            lm_core::i18n::fill(
+                "Signed in with {provider} · {region}",
+                &[("provider", provider_label("apple")), ("region", "International")]
+            ),
+            "Signed in with Apple · International"
+        );
+        assert_eq!(
+            lm_core::i18n::fill(
+                "Signed in with {provider} · {region}",
+                &[("provider", provider_label("google")), ("region", "International")]
+            ),
+            "Signed in with Google · International"
+        );
     }
 }

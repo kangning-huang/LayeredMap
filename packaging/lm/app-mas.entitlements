@@ -3,6 +3,13 @@
 <plist version="1.0">
 <dict>
   <!-- Mac App Store sandbox (docs/lm/app-store.md). -->
+  <!-- TestFlight (ITMS-90886) requires the signed app to carry the same application
+       identifier as Contents/embedded.provisionprofile. codesign does not copy these
+       from the profile the way Xcode does. Team 75MXK7UJ6W, bundle app.layeredmap.desktop. -->
+  <key>com.apple.application-identifier</key>
+  <string>75MXK7UJ6W.app.layeredmap.desktop</string>
+  <key>com.apple.developer.team-identifier</key>
+  <string>75MXK7UJ6W</string>
   <key>com.apple.security.app-sandbox</key><true/>
   <key>com.apple.security.files.user-selected.read-write</key><true/>
   <key>com.apple.security.files.bookmarks.app-scope</key><true/>

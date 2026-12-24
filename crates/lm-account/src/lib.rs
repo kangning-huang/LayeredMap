@@ -168,6 +168,8 @@ pub struct SignIn {
     state: String,
     pkce: pkce::Pkce,
     url: Option<String>,
+    /// The method this sign-in used (`google`, `apple`, `email`, …), kept on the session.
+    provider: String,
     /// Which sign-in this is, and its stop flag (see [`Pending`]).
     id: u64,
     stop: Arc<AtomicBool>,
@@ -292,10 +294,10 @@ impl Account {
         let state = pkce::random_state().map_err(AccountError::Listener)?;
         let pkce = pkce::Pkce::generate().map_err(AccountError::Listener)?;
         let redirect = url::redirect_uri(loopback.port(), &state);
-        let url = match method {
+        let (url, provider) = match method {
             Method::Provider(p) => {
                 let id = rc.providers.iter().find(|(q, _)| q == p).map(|(_, id)| id.as_str()).ok_or(AccountError::NotConfigured)?;
-                Some(url::authorize_url(&rc.auth_url, id, &redirect, &pkce.challenge))
+                (Some(url::authorize_url(&rc.auth_url, id, &redirect, &pkce.challenge)), id.to_string())
             }
             Method::Email(address) => {
                 let address = address.trim();
@@ -315,7 +317,7 @@ impl Account {
                         s => AccountError::Server(s, reason(&r.body)),
                     });
                 }
-                None
+                (None, "email".into())
             }
         };
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -325,7 +327,7 @@ impl Account {
         if let Some(old) = old {
             old.stop.store(true, Ordering::SeqCst);
         }
-        Ok(SignIn { region, loopback, state, pkce, url, id, stop })
+        Ok(SignIn { region, loopback, state, pkce, url, provider, id, stop })
     }
 
     fn pending(&self) -> Result<std::sync::MutexGuard<'_, Option<Pending>>, AccountError> {
@@ -373,7 +375,8 @@ impl Account {
                 s => AccountError::Server(s, reason(&r.body)),
             });
         }
-        let s = Session::from_token_response(&r.body, sign_in.region, (self.clock)()).map_err(|e| AccountError::Server(200, e))?;
+        let mut s = Session::from_token_response(&r.body, sign_in.region, (self.clock)()).map_err(|e| AccountError::Server(200, e))?;
+        s.set_provider(&sign_in.provider);
         let user = self.keep(s);
         drop(pending);
         user
@@ -407,7 +410,8 @@ impl Account {
             429 => return Err(AccountError::TooManyAttempts),
             s => return Err(AccountError::Server(s, reason(&r.body))),
         }
-        let s = Session::from_token_response(&r.body, region, (self.clock)()).map_err(|e| AccountError::Server(200, e))?;
+        let mut s = Session::from_token_response(&r.body, region, (self.clock)()).map_err(|e| AccountError::Server(200, e))?;
+        s.set_provider("email");
         let user = self.keep(s)?;
         if let Some(p) = pending.take() {
             p.stop.store(true, Ordering::SeqCst);
@@ -435,7 +439,8 @@ impl Account {
                 s => AccountError::Server(s, reason(&r.body)),
             });
         }
-        let s = Session::from_token_response(&r.body, region, (self.clock)()).map_err(|e| AccountError::Server(200, e))?;
+        let mut s = Session::from_token_response(&r.body, region, (self.clock)()).map_err(|e| AccountError::Server(200, e))?;
+        s.set_provider("apple");
         self.keep(s)
     }
 
@@ -464,7 +469,8 @@ impl Account {
                 s => AccountError::Server(s, reason(&r.body)),
             });
         }
-        let s = Session::from_token_response(&r.body, region, (self.clock)()).map_err(|e| AccountError::Server(200, e))?;
+        let mut s = Session::from_token_response(&r.body, region, (self.clock)()).map_err(|e| AccountError::Server(200, e))?;
+        s.set_provider("email");
         self.keep(s)
     }
 
@@ -485,6 +491,8 @@ impl Account {
         match r.status {
             200 => {
                 let mut fresh = Session::from_token_response(&r.body, region, now).map_err(|e| AccountError::Server(200, e))?;
+                // A refresh is not a new sign-in: keep how this session signed in.
+                fresh.set_provider(&s.user.provider);
                 fresh.entitlement = entitlement;
                 // The refresh token was replaced: keep the new one before anything else can fail.
                 if let Err(e) = self.store.save(&fresh.to_record()) {

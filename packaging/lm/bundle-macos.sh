@@ -87,6 +87,8 @@ cargo build --release --locked -p layeredmap --manifest-path "$root/Cargo.toml" 
 # One app (owner's decision, 2026-10-19; docs/lm/decisions.md): Pro unlocks when someone signs
 # in, so there is one bundle, one id and one set of resources.
 name="$brand"; name_zh="$brand_zh"; bundle_id="app.layeredmap.desktop"
+# Apple Developer team (docs/lm/signing.md). MAS entitlements must carry this with the bundle id.
+mas_team_id="75MXK7UJ6W"
 app="$out/$name.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -410,6 +412,16 @@ find "$app" -type f -name 'lm-dictate' -exec chmod a+x {} +
 
 if [[ "$channel" == "mas" ]]; then
   # Mac App Store: Apple Distribution + sandbox entitlements; no notarization.
+  # TestFlight ITMS-90886: the signed app must carry the profile's application identifier.
+  mas_ent_file="$root/packaging/lm/app-mas.entitlements"
+  mas_app_id="${mas_team_id}.${bundle_id}"
+  if ! grep -q "<key>com.apple.application-identifier</key>" "$mas_ent_file" \
+    || ! grep -q "<string>${mas_app_id}</string>" "$mas_ent_file" \
+    || ! grep -q "<key>com.apple.developer.team-identifier</key>" "$mas_ent_file" \
+    || ! grep -q "<string>${mas_team_id}</string>" "$mas_ent_file"; then
+    echo "bundle-macos: $mas_ent_file must include com.apple.application-identifier $mas_app_id and com.apple.developer.team-identifier $mas_team_id" >&2
+    exit 1
+  fi
   if [[ -n "${LM_MAS_SIGN_IDENTITY:-}" ]]; then
     dictate_ent=(--entitlements "$root/packaging/lm/app-mas-dictate.entitlements")
     app_ent=(--entitlements "$root/packaging/lm/app-mas.entitlements")
