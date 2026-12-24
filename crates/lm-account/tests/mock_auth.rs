@@ -42,7 +42,8 @@ fn tokens(m: &mut Mock) -> String {
     m.valid_refresh.push(r.clone());
     format!(
         r#"{{"access_token":"{a}","token_type":"bearer","expires_in":{},"refresh_token":"{r}",
-            "user":{{"id":"6f1d2c3b-4a59-4e8f-9a0b-1c2d3e4f5a6b","email":"kim@example.com","app_metadata":{{"provider":"google"}}}}}}"#,
+            "user":{{"id":"6f1d2c3b-4a59-4e8f-9a0b-1c2d3e4f5a6b","email":"kim@example.com",
+            "app_metadata":{{"provider":"twitter","providers":["twitter","google","apple","email"]}}}}}}"#,
         m.expires_in
     )
 }
@@ -54,6 +55,12 @@ fn route(m: &mut Mock, method: &str, path: &str, headers: &HashMap<String, Strin
     }
     let bearer = headers.get("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
     match (method, path.split('?').next().unwrap_or("")) {
+        ("POST", "/auth/v1/token") if path.ends_with("grant_type=password") => {
+            if j["email"] != "kim@example.com" || j["password"] != "secret" {
+                return (400, r#"{"error":"invalid_grant","error_description":"Invalid login credentials"}"#.into());
+            }
+            (200, tokens(m))
+        }
         ("POST", "/auth/v1/token") if path.ends_with("grant_type=id_token") => {
             if j["provider"] != "apple" || j["id_token"] != "apple-id-token" || j["nonce"] != "raw-nonce" {
                 return (400, r#"{"error":"invalid_grant","error_description":"Bad ID token"}"#.into());
@@ -221,17 +228,22 @@ fn sign_in_refresh_reuse_and_delete() {
     assert_eq!(user.email.as_deref(), Some("kim@example.com"));
     assert_eq!(account.user().map(|(u, r)| (u.provider, r)), Some(("google".into(), Region::International)));
 
-    // Stored: the refresh token, never the access token.
+    // Stored: the refresh token, never the access token. The provider that signed in is kept
+    // even when the token answer still names an older linked identity (X).
     let rec = store.load().unwrap().unwrap();
     let stored = Session::from_record(&rec).unwrap();
     assert_eq!(stored.refresh, "refresh-1");
     assert_eq!(stored.access, None);
+    assert_eq!(stored.user.provider, "google");
 
     // The access token expires in a second, inside the refresh margin: the next use refreshes,
     // and the rotated refresh token replaces the stored one.
     mock.lock().unwrap().expires_in = 3600;
     assert_eq!(account.access_token().unwrap(), "access-2");
-    assert_eq!(Session::from_record(&store.load().unwrap().unwrap()).unwrap().refresh, "refresh-2");
+    let refreshed = Session::from_record(&store.load().unwrap().unwrap()).unwrap();
+    assert_eq!(refreshed.refresh, "refresh-2");
+    assert_eq!(refreshed.user.provider, "google", "a refresh is not a new sign-in");
+    assert_eq!(account.user().map(|(u, _)| u.provider), Some("google".into()));
     let before = requests(&mock);
     assert_eq!(account.access_token().unwrap(), "access-2");
     assert_eq!(requests(&mock), before, "a fresh token needs no request");
@@ -342,8 +354,9 @@ fn sign_out_revokes_at_the_service_and_forgets_here() {
     mock.lock().unwrap().challenge = q["code_challenge"].clone();
     let redirect = q["redirect_to"].clone();
     let browser = std::thread::spawn(move || browse(&redirect, "&code=code-123"));
-    account.complete(sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
+    let user = account.complete(sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
     browser.join().unwrap();
+    assert_eq!(user.provider, "apple");
 
     account.sign_out().unwrap();
     assert!(account.user().is_none());
@@ -379,6 +392,7 @@ fn the_email_link_comes_back_to_the_loopback() {
     let user = account.complete(sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
     browser.join().unwrap();
     assert_eq!(user.email.as_deref(), Some("kim@example.com"));
+    assert_eq!(user.provider, "email");
 }
 
 #[test]
@@ -478,6 +492,7 @@ fn the_emails_code_signs_in_and_ends_the_wait_for_the_link() {
     // Typed with a space, as the email shows it.
     let user = account.verify_code(Region::International, " kim@example.com", "123 456").unwrap();
     assert_eq!(user.email.as_deref(), Some("kim@example.com"));
+    assert_eq!(user.provider, "email");
     let body = {
         let m = mock.lock().unwrap();
         let v = m.seen.iter().find(|(_, p, ..)| p == "/auth/v1/verify").unwrap();
@@ -584,7 +599,8 @@ fn native_apple_sign_in_exchanges_the_identity_token() {
     let account = Account::new(config(&base), Arc::new(lm_account::http::GatedHttp), store.clone());
     let user = account.sign_in_with_apple(Region::International, "apple-id-token", "raw-nonce").unwrap();
     assert_eq!(user.email.as_deref(), Some("kim@example.com"));
-    assert!(store.load().unwrap().is_some());
+    assert_eq!(user.provider, "apple");
+    assert_eq!(Session::from_record(&store.load().unwrap().unwrap()).unwrap().user.provider, "apple");
     let m = mock.lock().unwrap();
     let req = m.seen.iter().find(|(_, p, ..)| p.contains("grant_type=id_token")).unwrap();
     let body: serde_json::Value = serde_json::from_str(&req.3).unwrap();
@@ -593,6 +609,25 @@ fn native_apple_sign_in_exchanges_the_identity_token() {
     assert_eq!(body["nonce"], "raw-nonce");
     drop(m);
     assert_eq!(account.sign_in_with_apple(Region::International, "wrong", "raw-nonce"), Err(AccountError::Denied("Bad ID token".into())));
+}
+
+/// Email + password (the Mac App Store review path) stores email as the provider, even when the
+/// token answer still names an older linked identity.
+#[test]
+fn password_sign_in_records_email_as_the_provider() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    lm_net::set_offline(false);
+    let mock = Arc::new(Mutex::new(Mock { expires_in: 3600, ..Default::default() }));
+    let base = start(mock.clone());
+    let store = Arc::new(MemoryStore::default());
+    let account = Account::new(config(&base), Arc::new(lm_account::http::GatedHttp), store.clone());
+    let user = account.sign_in_with_password(Region::International, "kim@example.com", "secret").unwrap();
+    assert_eq!(user.provider, "email");
+    assert_eq!(Session::from_record(&store.load().unwrap().unwrap()).unwrap().user.provider, "email");
+    assert_eq!(
+        account.sign_in_with_password(Region::International, "kim@example.com", "wrong"),
+        Err(AccountError::Denied("Invalid login credentials".into()))
+    );
 }
 
 /// "Send a new email": the newer sign-in replaces the older one, whose wait stops.

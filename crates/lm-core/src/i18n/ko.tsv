@@ -810,6 +810,8 @@ Signed in with {provider}	로그인 방법: {provider}
 Apple	Apple
 Google	Google
 X	X
+GitHub	GitHub
+LinkedIn	LinkedIn
 email	이메일
 a phone number	전화번호
 WeChat	WeChat
